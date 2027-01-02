@@ -392,6 +392,41 @@ for await (const line of rl) {
       for (const item of nextWs.items) {
         const prior = priorById.get(item.id);
         const priorRefs = new Map((Array.isArray(prior?.refs) ? prior.refs : []).map((r) => [`${r.kind}:${r.id}`, r]));
+        const nextRefKeys = new Set((Array.isArray(item.refs) ? item.refs : []).map((r) => `${r.kind}:${r.id}`));
+        if (prior && (!reaffirmedKnown || reaffirmed.has(item.id))) {
+          const removedFactIds = (Array.isArray(prior.refs) ? prior.refs : [])
+            .filter((r) => r.kind === 'fact_id' && !nextRefKeys.has(`fact_id:${r.id}`))
+            .map((r) => r.id);
+          const addedFactIds = (Array.isArray(item.refs) ? item.refs : [])
+            .filter((r) => r.kind === 'fact_id' && !priorRefs.has(`fact_id:${r.id}`))
+            .map((r) => r.id);
+          if (removedFactIds.length && addedFactIds.length) {
+            if (!req.recPath) {
+              ok = false;
+              break;
+            }
+            const recK = load(req.recPath);
+            const recReplaced = recK?.history?.replaced ?? {};
+            for (const oldId of removedFactIds) {
+              const by = Array.isArray(recReplaced[oldId]?.by) ? recReplaced[oldId].by : [];
+              for (const newId of addedFactIds) {
+                if (!by.includes(newId)) continue;
+                try {
+                  const probe = ev.pin({ kind: 'fact_id', id: oldId }, true);
+                  if (probe.id !== newId) {
+                    ok = false;
+                    break;
+                  }
+                } catch {
+                  ok = false;
+                  break;
+                }
+              }
+              if (!ok) break;
+            }
+            if (!ok) break;
+          }
+        }
         const nextRefs = [];
         for (const ref of (Array.isArray(item.refs) ? item.refs : [])) {
           const pRef = priorRefs.get(`${ref.kind}:${ref.id}`);
@@ -1028,14 +1063,17 @@ class SnapshotUpdateResolver:
     def validate_plan_refs(self, version: int | None, prev_state: dict | None, next_state: dict | None,
                            *, reaffirmed_ids: frozenset[str] | None = None,
                            proven_not_reaffirmed_ids: frozenset[str] = frozenset(),
+                           recorded_version: int | None = None,
                            issued_sources: tuple[str, ...] = ()) -> tuple[bool, dict | None]:
         if version is None or next_state is None or not isinstance(next_state, dict):
             return False, None
         next_path = self._knowledge_path(version)
         if next_path is None:
             return False, None
+        rec_path = self._knowledge_path(recorded_version) if recorded_version is not None else None
         cache_key = (
             version,
+            recorded_version,
             json.dumps(prev_state, sort_keys=True, separators=(',', ':')) if prev_state is not None else None,
             json.dumps(next_state, sort_keys=True, separators=(',', ':')),
             tuple(sorted(reaffirmed_ids)) if reaffirmed_ids is not None else None,
@@ -1049,6 +1087,7 @@ class SnapshotUpdateResolver:
         proc.stdin.write(json.dumps(dict(
             kind='validate_plan_refs',
             nextPath=str(next_path),
+            recPath=str(rec_path) if rec_path is not None else None,
             prevWs=prev_state,
             nextWs=next_state,
             reaffirmedIds=sorted(reaffirmed_ids) if reaffirmed_ids is not None else None,
@@ -3095,6 +3134,7 @@ def simulate(history, encodings, arm, calibration):
                             last_delivered_version, prev_arm_state, arm_state,
                             reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord),
                             proven_not_reaffirmed_ids=proven_not_reaffirmed,
+                            recorded_version=prev_recorded_version,
                             issued_sources=up_issued,
                         )
                         if not valid_refs or validated_state is None:

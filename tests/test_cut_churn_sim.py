@@ -3551,14 +3551,22 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         # update_plan transition as `diverged-update-plan-evidence` (matching working-state.mjs:441).
         ev_dir = Path(td) / 'diverged-plan-evidence'
         ev_dir.mkdir()
+
+        def _valid_fact(fid: str, text: str, step: int) -> dict:
+            return dict(
+                id=fid, statement_kind='observation', subject='door', text=text,
+                tags=['camp'], scope=dict(game='cdda', world=None),
+                branch_relation='same', lifecycle_state='active',
+                needs_review=False, stale_citations=[], unverified_branch=False,
+                links=[], backlinks=[], shadowed_by=[], contradicted_by=[],
+                cited_by_articles=[], citation_source_ids=[f'{"1" * 32}-{step}'],
+                seen=dict(session='s01', actor='actor-1', step=step, order=[1, 1, step]),
+            )
+
         k_ev0 = dict(empty_knowledge(), version='v0', commit='1' * 40, repository_id='2' * 40)
         k_ev1 = dict(
             empty_knowledge(), version='v1', commit='3' * 40, repository_id='2' * 40,
-            facts=[dict(
-                id='fact-v1', statement_kind='observation', subject='door', text='Door is locked.',
-                when=None, state_key=None, anchor=None, scope=dict(game='cdda', world=None),
-                citation_source_ids=[], branch_relation='same', unverified_branch=False,
-            )],
+            facts=[_valid_fact('fact-v1', 'Door is locked.', 1)],
         )
         (ev_dir / 'v0.json').write_text(json.dumps(k_ev0), encoding='utf-8')
         (ev_dir / 'v1.json').write_text(json.dumps(k_ev1), encoding='utf-8')
@@ -3820,22 +3828,50 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert _reconcile_update_plan_state(carried_st, prev_rec_zero, next_rec_zero, 1) is None
 
         # 89. validate_plan_refs fails closed when telemetry omits reaffirm_refs and reaffirming a
-        # retained reference against an arm's adopted knowledge would fail (`unearned-ref`) or rewrite its id.
+        # retained reference against an arm's adopted knowledge would fail (`unearned-ref`) or rewrite its id,
+        # OR when a recorded reaffirmation replaced fact-v1 -> fact-v2 while the counterfactual snapshot keeps fact-v1.
         rr_dir = Path(td) / 'redacted-reaffirm-evidence'
         rr_dir.mkdir()
+        k_ev1_both = dict(
+            empty_knowledge(), version='v1', commit='4' * 40, repository_id='2' * 40,
+            facts=[
+                _valid_fact('fact-v1', 'Door is locked.', 1),
+                _valid_fact('fact-v2', 'Door is pried open.', 2),
+            ],
+        )
         k_ev2_repl = dict(
             empty_knowledge(), version='v2', commit='5' * 40, repository_id='2' * 40,
-            facts=[dict(
-                id='fact-v2', statement_kind='observation', subject='door', text='Door is pried open.',
-                when=None, state_key=None, anchor=None, scope=dict(game='cdda', world=None),
-                citation_source_ids=[], branch_relation='same', unverified_branch=False,
-            )],
-            history=dict(replaced={'fact-v1': dict(by=['fact-v2'], premise='uncertain', reason='updated')}),
+            facts=[_valid_fact('fact-v2', 'Door is pried open.', 2)],
+            history=dict(
+                replaced={'fact-v1': dict(by=['fact-v2'], premise='stale', reason='corrected')},
+                ended=[], retracted=[], retirement_evidence_candidates={},
+            ),
         )
         (rr_dir / 'v0.json').write_text(json.dumps(k_ev0), encoding='utf-8')
         (rr_dir / 'v1.json').write_text(json.dumps(k_ev1), encoding='utf-8')
         (rr_dir / 'v2.json').write_text(json.dumps(k_ev2_repl), encoding='utf-8')
-        rr_res = SnapshotUpdateResolver({0: rr_dir / 'v0.json', 1: rr_dir / 'v1.json', 2: rr_dir / 'v2.json'}, {})
+        (rr_dir / 'v3.json').write_text(json.dumps(dict(k_ev1_both, version='v3')), encoding='utf-8')
+        # Verify every synthetic snapshot passes the real host validateKnowledge validator.
+        import subprocess as _sp
+        k_mjs = Path(__file__).resolve().parents[1] / 'tools' / 'player_host' / 'knowledge.mjs'
+        _sp.run(
+            [
+                'node', '--input-type=module', '-e',
+                (
+                    "import { readFileSync } from 'node:fs';"
+                    "import { pathToFileURL } from 'node:url';"
+                    "const { validateKnowledge } = await import(pathToFileURL(process.argv[1]).href);"
+                    "for (const p of process.argv.slice(2)) validateKnowledge(JSON.parse(readFileSync(p, 'utf8')));"
+                ),
+                str(k_mjs),
+                str(rr_dir / 'v0.json'), str(rr_dir / 'v1.json'),
+                str(rr_dir / 'v2.json'), str(rr_dir / 'v3.json'),
+            ],
+            check=True,
+        )
+        rr_res = SnapshotUpdateResolver(
+            {0: rr_dir / 'v0.json', 1: rr_dir / 'v1.json', 2: rr_dir / 'v2.json', 3: rr_dir / 'v3.json'}, {},
+        )
         try:
             ok_pin, ws_ev1_pinned = rr_res.validate_plan_refs(1, ws_ev0, ws_ev1)
             assert ok_pin is True and ws_ev1_pinned is not None
@@ -3854,5 +3890,18 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 0, ws_ev1_pinned, ws_ev2_retained, reaffirmed_ids=None, proven_not_reaffirmed_ids=frozenset({'p1'}),
             )
             assert ok_v0_proven is True
+            # Recorded reaffirmation replaced fact-v1 -> fact-v2 on v2, whereas counterfactual v3 keeps both
+            # fact-v1 and fact-v2 (so reaffirming fact-v1 would keep fact-v1, not rewrite to fact-v2) -> fails closed.
+            ws_ev2_replaced = dict(
+                ws_ev1_pinned, revision=2, situation='Recorded reaffirmation replaced fact-v1 with fact-v2.',
+                items=[dict(ws_ev1_pinned['items'][0], refs=[dict(kind='fact_id', id='fact-v2')])],
+            )
+            ok_repl_div, _ = rr_res.validate_plan_refs(
+                3, ws_ev1_pinned, ws_ev2_replaced, reaffirmed_ids=None, recorded_version=2,
+            )
+            assert ok_repl_div is False
+            # Without recorded_version, a removed+added fact_id under unknown reaffirmation also fails closed.
+            ok_repl_no_rec, _ = rr_res.validate_plan_refs(3, ws_ev1_pinned, ws_ev2_replaced, reaffirmed_ids=None)
+            assert ok_repl_no_rec is False
         finally:
             rr_res.close()
