@@ -721,6 +721,18 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
     delayed = None
     if collectable and not aborted and manifest is not None:
         try:
+            from .knowledge import read_recovered_sessions, recovery_invalidated_sessions
+
+            trace_session_ids = tuple(sorted(getattr(window_frames, 'sessions', ())))
+            recovered_sessions = {
+                **read_recovered_sessions(repo.state),
+                **recovery_invalidated_sessions(repo.snapshots()),
+            }
+            for sid in (session_id, *trace_session_ids):
+                if sid in recovered_sessions:
+                    raise ValueError(
+                        f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
+                    )
             proposals = []
             if not errors and _plain_directory(workspace/'resolutions'):
                 editorial_refusals = []
@@ -735,7 +747,6 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 current_queue, session_id, session_kind, player_hints,
                 worlds or {}, prior, rows, facts, set(window_frames),
                 active_world=active_world, age=not prefix_closeout)
-            trace_session_ids = tuple(sorted(getattr(window_frames, 'sessions', ())))
             _commit_editorial(repo.state, rows, queue, trace_sessions=trace_session_ids)
             editorial_rows = rows
             delayed = summary

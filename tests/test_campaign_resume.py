@@ -2214,3 +2214,22 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         lineage.verify_knowledge_not_invalidated(v5_pkg, no_curator_config)
     with pytest.raises(ValueError, match='invalidated by aborted-session recovery'):
         lineage.verify_knowledge_not_invalidated(v5_pkg, config)
+
+    # 8. Editorial hint resolution excludes recovery-invalidated versions (v2) and refuses incorporating them.
+    from harness.curator import hint_resolutions
+    eligible_versions = hint_resolutions.published_versions(repo)
+    assert 'v2' not in eligible_versions
+    assert 'v1' in eligible_versions and 'v4' in eligible_versions
+    hint = dict(hint_id='h1', text='Check the door', about=['door'],
+                source_ids=[f'{parent_sid}-1'], scope=dict(world='w', lineage='l'))
+    refused_list: list[str] = []
+    rows_res, cited_res = hint_resolutions.resolve(
+        repo, 's03', (hint,),
+        [dict(hint_id='h1', about=['door'],
+              outcome='incorporated', publication_version='v2', fact_ids=['aborted-fact'])],
+        {}, refused_list, worlds={'h1': 'w'}, active_world='w', session_kind='admission',
+        queue=hint_resolutions.read_queue(repo.state),
+    )
+    assert not cited_res
+    assert any('publication did not pass validation' in item for item in refused_list)
+    assert rows_res and rows_res[0]['outcome'] == 'open'

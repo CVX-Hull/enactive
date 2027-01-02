@@ -454,14 +454,21 @@ def check_proposals(proposals: list[dict], about: dict[str, list[str]], versions
 
 def published_versions(repo: 'Repository') -> set[str]:
     from .gate import journal
+    from .knowledge import recovery_invalidated_versions
 
-    return {row['version'] for row in journal(repo) if row['status'] == 'published'}
+    invalidated = recovery_invalidated_versions(repo.snapshots())
+    return {
+        row['version'] for row in journal(repo)
+        if row['status'] == 'published' and row['version'] not in invalidated
+    }
 
 
 def resolve(repo: 'Repository', session_id: str, hints: tuple[dict, ...], proposals: list[dict],
             prior: dict[str, dict], refused: list[str], *, worlds: dict[str, str | None],
             active_world: str | None, session_kind: str, queue: dict) -> tuple[list[dict], dict[str, dict]]:
     """Reconcile the same eligible proposals against the publications that actually passed the gate."""
+    from .knowledge import recovery_invalidated_versions
+
     incoming = {hint['hint_id']: hint for hint in hints}
     current = {hint_id: dict(hint, excerpt=hint_excerpt(hint['text']), world=worlds.get(hint_id))
                for hint_id, hint in incoming.items()}
@@ -473,6 +480,7 @@ def resolve(repo: 'Repository', session_id: str, hints: tuple[dict, ...], propos
     facts_by_version = {}
     stamp = dict(schema=HINT_RESOLUTION, session_id=session_id, recorded_wall=time.time())
     structural = []
+    invalidated = recovery_invalidated_versions(repo.snapshots()) if proposals else {}
     versions = published_versions(repo) if proposals else set()
     eligible = check_proposals(proposals, {hid: row['about'] for hid, row in known.items()}, versions, structural)
     refused.extend(f'resolutions: {item}' for item in structural)
@@ -483,6 +491,8 @@ def resolve(repo: 'Repository', session_id: str, hints: tuple[dict, ...], propos
             if outcome == 'duplicate' and ids:
                 version = repo.published()
             if ids:
+                if version in invalidated:
+                    raise ValueError(f'{version} was invalidated by aborted-session recovery {invalidated[version]}')
                 if version not in facts_by_version:
                     facts_by_version[version] = {row['id']: row for row in repo.facts(version)}
                 facts = facts_by_version[version]

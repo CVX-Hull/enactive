@@ -579,7 +579,7 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                    if message['role'] == 'tool' and 'player-error/2' in message_text(message)]
         assert len(refusal) == 1 and re.search(r'"submission"\s*:\s*"none"', refusal[0]), refusal
         assert 'Combined waits exceed the 12-second budget' in refusal[0]
-        assert '"version":"v0"' in ''.join(map(message_text, requests1[0]['body']['messages']))
+        assert '"version":null' in ''.join(map(message_text, requests1[0]['body']['messages']))
 
         resumed = campaign_resume.prepare_resume(run1, root=tmp_path)
         frame1 = first_source(run1)

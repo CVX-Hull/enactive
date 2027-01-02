@@ -146,14 +146,16 @@ The custodian writes an operator-only `native-diagnostics.json`
 alongside `receipt.json` capturing the first input-fence cause and chronology
 (`cause`, `reason`, `requested_wall`, `requested_monotonic`), the exact wire Pause
 request ID issued only by an automatic non-takeover safety fence (`receipt_timeout`,
-`native_receipt_stop`, `fault`, or `native_eof`, recorded at send provenance; null otherwise),
+`native_receipt_stop`, `fault`, `native_eof`, or `custodian_closeout`, recorded at send
+provenance; null otherwise),
 and native cleanup return code and signals without widening `campaign-receipt/11`'s closed
 `custody` flags, mutating custody on sidecar write failure, or reaching LLM-visible surfaces.
 `first_fence` is null until input is fenced. Its first cause is
 `receipt_timeout` when the native receipt deadline expires, `native_pause`
 for an unsolicited paused native state, `native_receipt_stop` for a partial or
 unknown native receipt, `fault` for a channel fault, `native_eof` for receive
-EOF, or `other` for another stop such as custodian cancellation.
+EOF, `custodian_closeout` for the custodian's own closeout fence after accepted finish,
+or `other` for another stop such as operator Pause or custodian cancellation.
 If a native state or receipt reported a physical takeover, the diagnostic also includes
 `native_takeover_observed: true` even when an earlier event caused the first fence.
 The takeover-free flag is true only after the native child is reaped and its group
@@ -161,9 +163,11 @@ is absent. Both stage files must parse as a complete retained rotation sequence
 with no drops, takeover rows, or unexpected Pause claims (only the exact
 `automatic_fence_pause_id` for an automatic non-takeover fence is permitted) and a final
 `shutdown` for this session with `takeover: 0` and `gen: 0`. The first fence must identify EOF, receipt
-timeout, a partial or unknown native receipt, or a channel fault, with no takeover
-reason or observed takeover. Missing, incomplete or contradictory evidence yields
-false. Recovery rechecks the retained logs. The custodian uses the same inventory
+timeout, a partial or unknown native receipt, a channel fault, or `custodian_closeout`,
+with no takeover reason or observed takeover. Missing, incomplete or contradictory evidence yields
+false. Recovery rechecks the retained logs under that strict lossless zero-drop rule, while clean
+closeout and Quit-EOF require the same non-takeover fence and intact `shutdown` custody attestation
+(`takeover: 0`, `gen: 0`) without stranding on dropped best-effort diagnostic trace rows. The custodian uses the same inventory
 digest as `save_evidence_ref` for `aborted_userdir_sha256`. It captures this digest
 after verified native absence and before releasing the game lock, regardless of
 the eventual supervisor outcome. The value is null when that capture fails.
