@@ -901,6 +901,7 @@ def export(package: Path, knowledge: dict | Path | Repository, *, version: str |
     excluded = 0
     if isinstance(knowledge, dict):
         _validate_delivery(knowledge)
+        repo_lock = nullcontext()
         view = nullcontext()
     else:
         if version is None:
@@ -910,39 +911,45 @@ def export(package: Path, knowledge: dict | Path | Repository, *, version: str |
             validated = validate_live_knowledge_repository(repo_path, runtime)
             if not isinstance(knowledge, Repository):
                 knowledge = validated
-        view = _target(knowledge, version, world, lineage, context)
-    with view as target:
-        if target is not None:
-            knowledge, excluded = target.knowledge()
+        repo_obj = knowledge if isinstance(knowledge, Repository) else Repository(knowledge.parent, knowledge.name)
+        from harness.curator.gate import hold_repository_lock
+        # Hold the shared repository lock across snapshot read AND package write so a concurrent
+        # aborted-session recovery rollback cannot invalidate `version` mid-export.
+        repo_lock = hold_repository_lock(repo_obj, shared=True, error_cls=ValueError)
+        view = _target(repo_obj, version, world, lineage, context)
+    with repo_lock:
+        with view as target:
+            if target is not None:
+                knowledge, excluded = target.knowledge()
 
-        record = draw_record(knowledge)
-        delivered = _project(knowledge, record, target=target)
-        full = knowledge
-        aliases = {}
-        if target is not None:
-            # The private file carries the same projection; copy it before the public aliasing rewrites it.
-            full = copy.deepcopy(delivered)
-            aliases = _alias_sessions(delivered, target.snapshot)
-            # The private map resolves both files. Private-only sessions get aliases after the public ones.
-            aliases = _alias_sessions(full, target.snapshot, aliases)
-    _validate_delivery(delivered)
-    _validate_delivery(full)
+            record = draw_record(knowledge)
+            delivered = _project(knowledge, record, target=target)
+            full = knowledge
+            aliases = {}
+            if target is not None:
+                # The private file carries the same projection; copy it before the public aliasing rewrites it.
+                full = copy.deepcopy(delivered)
+                aliases = _alias_sessions(delivered, target.snapshot)
+                # The private map resolves both files. Private-only sessions get aliases after the public ones.
+                aliases = _alias_sessions(full, target.snapshot, aliases)
+        _validate_delivery(delivered)
+        _validate_delivery(full)
 
-    package.mkdir(parents=True, exist_ok=True)
-    (package / 'private').mkdir(exist_ok=True)
+        package.mkdir(parents=True, exist_ok=True)
+        (package / 'private').mkdir(exist_ok=True)
 
-    def write(name: str, value: dict) -> str:
-        data = (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
-        with (package / name).open('xb') as stream:
-            stream.write(data)
-        return hashlib.sha256(data).hexdigest()
+        def write(name: str, value: dict) -> str:
+            data = (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
+            with (package / name).open('xb') as stream:
+                stream.write(data)
+            return hashlib.sha256(data).hexdigest()
 
-    delivered_sha256 = write('delivered-knowledge.json', delivered)
-    selection = dict(world=world, lineage=lineage, context=context, session_aliases=aliases,
-                     excluded_unknown_axis=excluded, delivered_sha256=delivered_sha256)
-    return {'delivered-knowledge.json': delivered_sha256,
-            'private/knowledge-full.json': write('private/knowledge-full.json', dict(full, selection=selection)),
-            'private/units.json': write('private/units.json', record)}
+        delivered_sha256 = write('delivered-knowledge.json', delivered)
+        selection = dict(world=world, lineage=lineage, context=context, session_aliases=aliases,
+                         excluded_unknown_axis=excluded, delivered_sha256=delivered_sha256)
+        return {'delivered-knowledge.json': delivered_sha256,
+                'private/knowledge-full.json': write('private/knowledge-full.json', dict(full, selection=selection)),
+                'private/units.json': write('private/units.json', record)}
 
 
 def _context_arguments(values: list[str]) -> dict:

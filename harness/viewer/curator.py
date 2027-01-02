@@ -294,15 +294,15 @@ def read_drafts(root, after, limit, *, select=None):
     size = total = lineage = 0
     rows = []
     failure = None
-    # Scan `drafts` first and `drafts-archive` second, parsing each manifest and evaluating any
-    # session filter immediately so neither raw manifest bytes nor full session lists are retained
-    # across entries, then resolve archive precedence by draft ID before fingerprinting and
-    # pagination. Because archival publishes `drafts-archive/<id>` before retiring `drafts/<id>`,
-    # scanning active before archive guarantees a concurrent publication can never surface the same
-    # draft ID twice.
-    scanned: dict[str, list[tuple[str, dict, str | None, dict | None, bool]]] = {}
+    # Scan `drafts` first and `drafts-archive` second, parsing and validating each manifest
+    # immediately and retaining only compact fingerprint + selection metadata (no raw bytes, no
+    # full session lists, and no unrequested row projections). Then resolve archive precedence by
+    # draft ID and materialize only the requested page (`after .. after + limit`). Because archival
+    # publishes `drafts-archive/<id>` before retiring `drafts/<id>`, scanning active before archive
+    # guarantees a concurrent publication can never surface the same draft ID twice.
+    scanned: dict[str, list[tuple[str, dict, str | None, bool]]] = {}
     for bucket in ('drafts', 'drafts-archive'):
-        bucket_rows: list[tuple[str, dict, str | None, dict | None, bool]] = []
+        bucket_rows: list[tuple[str, dict, str | None, bool]] = []
         try:
             entries = rooted_entries(root, bucket)
         except FileNotFoundError:
@@ -317,24 +317,25 @@ def read_drafts(root, after, limit, *, select=None):
             if status == 'unreadable':
                 return status, None, [], 0, 0
             if status == 'too_large':
-                bucket_rows.append((draft_id, snapshot, status, None, False))
+                bucket_rows.append((draft_id, snapshot, status, False))
                 continue
             try:
                 manifest = json.loads(data or b'')
             except (ValueError, RecursionError):
-                bucket_rows.append((draft_id, snapshot, 'malformed', None, False))
+                bucket_rows.append((draft_id, snapshot, 'malformed', False))
                 continue
             try:
                 row = draft_projection(manifest, bucket, draft_id)
                 selected = True if select is None else bool(select(row, manifest['provenance']['sessions']))
             except (ValueError, TypeError, KeyError):
-                bucket_rows.append((draft_id, snapshot, 'unsupported', None, False))
+                bucket_rows.append((draft_id, snapshot, 'unsupported', False))
                 continue
-            bucket_rows.append((draft_id, snapshot, None, row if selected else None, selected))
+            bucket_rows.append((draft_id, snapshot, None, selected))
         scanned[bucket] = bucket_rows
-    archived_ids = {draft_id for draft_id, _, _, _, _ in scanned['drafts-archive']}
+    archived_ids = {draft_id for draft_id, _, _, _ in scanned['drafts-archive']}
+    page_keys: list[tuple[str, str, dict]] = []
     for bucket in sorted(DRAFT_BUCKETS):
-        for draft_id, snapshot, item_failure, row, selected in scanned.get(bucket, ()):
+        for draft_id, snapshot, item_failure, selected in scanned.get(bucket, ()):
             if bucket == 'drafts' and draft_id in archived_ids:
                 # Durable archive is authoritative when both active and archived copies are present.
                 continue
@@ -348,11 +349,20 @@ def read_drafts(root, after, limit, *, select=None):
             if not selected:
                 continue
             if after <= total < after + limit:
-                rows.append(row)
+                page_keys.append((bucket, draft_id, snapshot))
             total += 1
     snapshot = dict(sha256=sha.hexdigest(), bytes=size)
     if failure is not None:
         return failure, snapshot, [], 0, 0
+    for bucket, draft_id, expected_snap in page_keys:
+        status, current_snap, data = read_rooted(root, bucket, draft_id, 'manifest.json')
+        if status != 'available' or current_snap != expected_snap:
+            return 'unreadable', None, [], 0, 0
+        try:
+            manifest = json.loads(data or b'')
+            rows.append(draft_projection(manifest, bucket, draft_id))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return 'unreadable', None, [], 0, 0
     return 'available' if lineage else 'empty', snapshot, rows, total, lineage
 
 

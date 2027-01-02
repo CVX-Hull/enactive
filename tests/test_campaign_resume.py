@@ -2689,3 +2689,20 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         curator_gate.restore(sym_state_repo, expected_base='v0', target='v0')
     assert not (linked_state_target / 'lock').exists()
     assert (linked_state_target / 'gate.jsonl').read_text(encoding='utf-8') == 'untouched\n'
+
+    # 25. Standalone curator session refuses a symlinked lock file without truncating its target,
+    # and export() coordinates with the repository lock so rollback cannot race package publication.
+    from harness.curator import session as curator_session
+    lock_victim = tmp_path / 'lock-victim.txt'
+    lock_victim.write_text('keep intact\n', encoding='utf-8')
+    sym_lock_repo = Repository(tmp_path / 'sym-lock-repo', 'cdda')
+    sym_lock_repo.ensure()
+    sym_lock_repo.state.mkdir(parents=True, exist_ok=True)
+    (sym_lock_repo.state / 'lock').symlink_to(lock_victim)
+    with pytest.raises((curator_session.SessionError, KnowledgeError), match='symlink|cannot open curator lock'):
+        curator_session.run_session(sym_lock_repo, [], curator_session.SessionConfig(argv=('true',)))
+    assert lock_victim.read_text(encoding='utf-8') == 'keep intact\n'
+    (sym_lock_repo.state / 'lock').unlink()
+    with curator_gate.hold_repository_lock(sym_lock_repo):
+        with pytest.raises(ValueError, match='Another curator session'):
+            knowledge_export.export(tmp_path / 'blocked-export', sym_lock_repo, version='v0', world='w', lineage='l')

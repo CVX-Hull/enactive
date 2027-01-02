@@ -481,14 +481,7 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
     """Restore an existing compatible snapshot while holding the session writer lock."""
     if not all(isinstance(v, str) and _VERSION.fullmatch(v) for v in (expected_base, target)):
         raise KnowledgeError('restore versions must be version tags')
-    _verify_state_and_repo(repo)
-    repo.state.mkdir(parents=True, exist_ok=True)
-    with (repo.state / 'lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise KnowledgeError('Another curator session holds this repository') from error
-        _verify_state_and_repo(repo)
+    with hold_repository_lock(repo):
         position = len(_recovered_journal(repo)) + 1
         result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
                       status='rejected', base_version=expected_base, restored_from=target, version=None,
@@ -552,18 +545,40 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
         return result
 
 
-@contextmanager
-def hold_repository_lock(repo: Repository) -> Iterator[None]:
-    """Hold the repository's non-blocking exclusive writer lock for the duration of a recovery step."""
+def _open_repository_lock(repo: Repository, *, shared: bool = False, error_cls=KnowledgeError):
+    """Validate repo/state and acquire a non-blocking non-truncating O_NOFOLLOW lock file."""
     _verify_state_and_repo(repo)
     repo.state.mkdir(parents=True, exist_ok=True)
-    with (repo.state / 'lock').open('a') as lock:
+    lock_path = repo.state / 'lock'
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise error_cls(f'{lock_path}: cannot open curator lock: {error}') from error
+    lock = os.fdopen(fd, 'r+b')
+    try:
+        mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, mode)
         except BlockingIOError as error:
-            raise KnowledgeError('Another curator session holds this repository') from error
+            raise error_cls('Another curator session holds this repository') from error
         _verify_state_and_repo(repo)
+    except BaseException:
+        lock.close()
+        raise
+    return lock
+
+
+@contextmanager
+def hold_repository_lock(repo: Repository, *, shared: bool = False, error_cls=KnowledgeError) -> Iterator[None]:
+    """Hold the repository's non-blocking exclusive (or shared) lock for the duration of an operation."""
+    lock = _open_repository_lock(repo, shared=shared, error_cls=error_cls)
+    try:
         yield
+    finally:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        finally:
+            lock.close()
 
 
 def _verify_clean_after_recovery(repo: Repository, snapshots: Mapping[str, dict[str, bytes]],

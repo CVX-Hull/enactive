@@ -391,39 +391,30 @@ def run_session(repo: Repository, trace_sessions: list[Path], config: SessionCon
     if session_kind == 'hygiene' and not window.full:
         raise SessionError(f'{session_kind} takes the last admission citations, not a window')
     session_id = session_id or uuid.uuid4().hex[:16]
-    repo.state.mkdir(parents=True, exist_ok=True)
-    lock = (repo.state/'lock').open('w')
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError as exc:
-        lock.close()
-        raise SessionError('Another curator session holds this repository') from exc
-    record_dir = repo.state/'sessions'/session_id
-    cleanup: list[str] = []
-    try:
-        gate_journal(repo)
-        hint_resolutions.validate_editorial_generation(repo.state)
-        record_dir.mkdir(parents=True)
-        if projector is None:
-            def projector(sessions, out):
-                return project(sessions, out, journal=journal)
-        return _run(repo, trace_sessions, config, projector, window, session_id, record_dir, session_kind)
-    finally:
-        for name in (session_id, f'{session_id}.home', f'{session_id}.backing'):
-            target = repo.state/'workspaces'/name
-            try:
-                _remove(target)
-            except OSError as exc:
-                cleanup.append(f'{target.name}: {_error(exc)}')
-        if cleanup and record_dir.is_dir():
-            try:
-                (record_dir/'cleanup-failed.json').write_text(json.dumps(cleanup, indent=1))
-            except OSError:
-                pass
+    from .gate import hold_repository_lock
+    with hold_repository_lock(repo, error_cls=SessionError):
+        record_dir = repo.state/'sessions'/session_id
+        cleanup: list[str] = []
         try:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            gate_journal(repo)
+            hint_resolutions.validate_editorial_generation(repo.state)
+            record_dir.mkdir(parents=True)
+            if projector is None:
+                def projector(sessions, out):
+                    return project(sessions, out, journal=journal)
+            return _run(repo, trace_sessions, config, projector, window, session_id, record_dir, session_kind)
         finally:
-            lock.close()
+            for name in (session_id, f'{session_id}.home', f'{session_id}.backing'):
+                target = repo.state/'workspaces'/name
+                try:
+                    _remove(target)
+                except OSError as exc:
+                    cleanup.append(f'{target.name}: {_error(exc)}')
+            if cleanup and record_dir.is_dir():
+                try:
+                    (record_dir/'cleanup-failed.json').write_text(json.dumps(cleanup, indent=1))
+                except OSError:
+                    pass
 
 
 def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, projector, window: Window,
