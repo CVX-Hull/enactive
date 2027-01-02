@@ -853,6 +853,8 @@ DEFAULT_RUNTIME = Path(__file__).resolve().parents[1] / '.runtime'
 
 def validate_live_knowledge_repository(repository: Path, runtime: Path) -> Path:
     """Require package exports to read a direct Git repository under `<runtime>/state/knowledge`."""
+    if '..' in Path(repository).parts:
+        raise ValueError(f'Knowledge repository path must not contain parent traversal: {repository}')
     raw_base = Path(os.path.abspath(runtime / 'state' / 'knowledge'))
     knowledge_base = (runtime / 'state' / 'knowledge').resolve()
     if not knowledge_base.is_dir():

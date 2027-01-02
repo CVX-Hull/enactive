@@ -325,8 +325,17 @@ def read_drafts(root, after, limit, *, select=None):
                 bucket_rows.append((draft_id, snapshot, 'malformed', False))
                 continue
             try:
-                row = draft_projection(manifest, bucket, draft_id)
-                selected = True if select is None else bool(select(row, manifest['provenance']['sessions']))
+                validate_curator_draft(manifest, bucket=bucket, draft_id=draft_id)
+                if select is None:
+                    selected = True
+                else:
+                    life = manifest['lifecycle']
+                    selector = dict(
+                        created_by_session=_safe(manifest['inputs']['created_by_session']),
+                        last_touched_session=_safe(life['last_touched_session']),
+                        promoted_by_session=_safe(life.get('promoted_by_session')),
+                    )
+                    selected = bool(select(selector, manifest['provenance']['sessions']))
             except (ValueError, TypeError, KeyError):
                 bucket_rows.append((draft_id, snapshot, 'unsupported', False))
                 continue

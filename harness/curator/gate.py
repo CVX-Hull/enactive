@@ -547,25 +547,51 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
 
 def _open_repository_lock(repo: Repository, *, shared: bool = False, error_cls=KnowledgeError):
     """Validate repo/state and acquire a non-blocking non-truncating O_NOFOLLOW lock file."""
-    _verify_state_and_repo(repo)
+    try:
+        _verify_state_and_repo(repo)
+    except KnowledgeError as error:
+        if error_cls is KnowledgeError:
+            raise
+        raise error_cls(str(error)) from error
     repo.state.mkdir(parents=True, exist_ok=True)
     lock_path = repo.state / 'lock'
+    state_fd = -1
+    lock = None
     try:
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except OSError as error:
-        raise error_cls(f'{lock_path}: cannot open curator lock: {error}') from error
-    lock = os.fdopen(fd, 'r+b')
-    try:
+        try:
+            state_fd = os.open(repo.state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fd = os.open('lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=state_fd)
+        except OSError as error:
+            raise error_cls(f'{lock_path}: cannot open curator lock: {error}') from error
+        lock = os.fdopen(fd, 'r+b')
         mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
         try:
             fcntl.flock(lock, mode)
         except BlockingIOError as error:
             raise error_cls('Another curator session holds this repository') from error
-        _verify_state_and_repo(repo)
+        try:
+            _verify_state_and_repo(repo)
+            state_fd_stat = os.fstat(state_fd)
+            state_path_stat = os.lstat(repo.state)
+            lock_fd_stat = os.fstat(lock.fileno())
+            lock_dir_stat = os.lstat('lock', dir_fd=state_fd)
+            lock_path_stat = os.lstat(lock_path)
+        except (KnowledgeError, OSError) as error:
+            raise error_cls(f'{lock_path}: curator lock verification failed: {error}') from error
+        if (not stat.S_ISDIR(state_path_stat.st_mode)
+                or (state_fd_stat.st_dev, state_fd_stat.st_ino) != (state_path_stat.st_dev, state_path_stat.st_ino)
+                or not stat.S_ISREG(lock_fd_stat.st_mode)
+                or (lock_fd_stat.st_dev, lock_fd_stat.st_ino) != (lock_dir_stat.st_dev, lock_dir_stat.st_ino)
+                or (lock_fd_stat.st_dev, lock_fd_stat.st_ino) != (lock_path_stat.st_dev, lock_path_stat.st_ino)):
+            raise error_cls(f'{lock_path}: repository lock or state directory replaced during lock acquisition')
+        return lock
     except BaseException:
-        lock.close()
+        if lock is not None:
+            lock.close()
         raise
-    return lock
+    finally:
+        if state_fd >= 0:
+            os.close(state_fd)
 
 
 @contextmanager

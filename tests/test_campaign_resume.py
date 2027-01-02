@@ -2706,3 +2706,56 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     with curator_gate.hold_repository_lock(sym_lock_repo):
         with pytest.raises(ValueError, match='Another curator session'):
             knowledge_export.export(tmp_path / 'blocked-export', sym_lock_repo, version='v0', world='w', lineage='l')
+
+    # 26. Parent traversal before normalization, obsolete lock inode replacement during flock, and
+    # lazy page-only draft_projection in read_drafts are all enforced.
+    with pytest.raises(ValueError, match='parent traversal'):
+        knowledge_export.validate_live_knowledge_repository(
+            alias_link / '..' / 'real-line' / 'cdda', alias_rt,
+        )
+    dotdot_cfg = tmp_path / 'dotdot-curator-cfg.json'
+    dotdot_cfg.write_text(json.dumps(dict(
+        schema=live_runner.CONFIG_SCHEMA, arm='terra',
+        knowledge_root=str(alias_link / '..' / 'real-line'), binding_id='cdda',
+    )), encoding='utf-8')
+    with pytest.raises(live_runner.ConfigError, match='parent traversal'):
+        live_runner.read_config(dotdot_cfg, alias_rt)
+    # Lock inode replacement during flock must fail closed.
+    import fcntl as _fcntl
+    orig_flock = _fcntl.flock
+
+    def replace_lock_on_flock(file_obj, op):
+        orig_flock(file_obj, op)
+        if op & _fcntl.LOCK_EX:
+            (sym_lock_repo.state / 'lock').unlink()
+            (sym_lock_repo.state / 'lock').write_text('replaced', encoding='utf-8')
+
+    with patch.object(curator_gate.fcntl, 'flock', side_effect=replace_lock_on_flock):
+        with pytest.raises(KnowledgeError, match='replaced during lock acquisition'):
+            with curator_gate.hold_repository_lock(sym_lock_repo):
+                pass
+    # Draft pagination projects ONLY the requested page (never unrequested rows).
+    page_repo = Repository(tmp_path / 'page-only-repo', 'cdda')
+    page_repo.ensure()
+    page_drafts = containers.Drafts(page_repo.state)
+    page_src = tmp_path / 'page-draft-src'
+    for dname in ('a', 'b', 'c'):
+        (page_src / dname).mkdir(parents=True)
+        (page_src / dname / 'memo.md').write_text(f'memo {dname}', encoding='utf-8')
+    page_drafts.collect(page_src, 's01', {}, age=False, trace_sessions=(parent_sid,))
+    projected_ids: list[str] = []
+    orig_projection = viewer_curator.draft_projection
+
+    def spy_projection(manifest, directory, draft_id):
+        projected_ids.append(draft_id)
+        return orig_projection(manifest, directory, draft_id)
+
+    with patch.object(viewer_curator, 'draft_projection', side_effect=spy_projection):
+        first_page = viewer_drafts((('paged', page_repo.state),), 'paged', 0, 1, None)
+        assert [r['id'] for r in first_page['items']] == ['a']
+        assert projected_ids == ['a']
+        projected_ids.clear()
+        page_resp = viewer_drafts((('paged', page_repo.state),), 'paged', 1, 1, first_page['snapshot']['sha256'])
+    assert page_resp['source_status'] == 'available'
+    assert [r['id'] for r in page_resp['items']] == ['b']
+    assert projected_ids == ['b']
