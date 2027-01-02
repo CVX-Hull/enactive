@@ -203,6 +203,7 @@ class Turn:
     results: list  # (text characters, [(slot, wire bytes, marker characters), ...])
     ambiguous_binding: bool = False
     update_plan_slots: tuple = ()
+    update_plan_refusal_reasons: tuple = ()
     bound_result_order: tuple = ()
 
 
@@ -271,6 +272,7 @@ class History:
     actor_id: str | None = None
     session: str | None = None
     recorded_ws_commits: dict = field(default_factory=dict)
+    recorded_knowledge_coverage: dict = field(default_factory=dict)
 
 
 _NODE_UPDATE_SCRIPT = """
@@ -452,14 +454,20 @@ class SnapshotUpdateResolver:
 
     def __init__(self, knowledge_files: dict[int, Path], working_state_files: dict[int, Path],
                  *, opening_ordinal: int = 0, opening_version: int | None = None, session: str = '',
-                 indexed_sources: tuple[str, ...] = (), available_sources: tuple[str, ...] = ()):
+                 indexed_sources: tuple[str, ...] = (), available_sources: tuple[str, ...] = (),
+                 knowledge_entries: dict[int, dict] | None = None,
+                 opening_repository_id: str | None = None):
         self.knowledge_files = dict(knowledge_files)
         self.working_state_files = dict(working_state_files)
         self.opening_ordinal = opening_ordinal
         self.opening_version = opening_version
+        self.opening_repository_id = opening_repository_id
         self.session = session
         self.indexed_sources = tuple(indexed_sources)
         self.available_sources = tuple(available_sources)
+        self._knowledge_entries: dict[int, dict] = dict(knowledge_entries or {})
+        self._verified_k_cache: dict[int, Path | None] = {}
+        self._bound_knowledge_coverage: dict[int, object] = {}
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
         self._changes_since_cache: dict[tuple, dict | None] = {}
         self._cut_briefing_chars_cache: dict[tuple, int | None] = {}
@@ -480,16 +488,12 @@ class SnapshotUpdateResolver:
     def from_actor_dir(cls, directory: Path) -> SnapshotUpdateResolver:
         run = directory.parent.parent
         knowledge_files: dict[int, Path] = {}
+        knowledge_entries: dict[int, dict] = {}
         version_re = re.compile(r'^v(0|[1-9][0-9]*)\.json$')
-        for folder in (run / 'curator-runner' / 'delivered', directory / 'knowledge'):
-            if folder.is_dir():
-                for path in sorted(folder.iterdir()):
-                    match = version_re.match(path.name)
-                    if match and path.is_file():
-                        knowledge_files[int(match.group(1))] = path
         opening_version: int | None = None
+        opening_repo_id: str | None = None
         for candidate in (directory / 'delivered-knowledge.json', run / 'delivered-knowledge.json'):
-            if candidate.is_file():
+            if candidate.is_file() and not candidate.is_symlink():
                 try:
                     doc = json.loads(candidate.read_text(encoding='utf-8'))
                 except (OSError, ValueError):
@@ -498,7 +502,96 @@ class SnapshotUpdateResolver:
                     ver = version_number(doc.get('version'))
                     if opening_version is None:
                         opening_version = ver
+                        repo_id = doc.get('repository_id')
+                        if isinstance(repo_id, str) and repo_id:
+                            opening_repo_id = repo_id
                     knowledge_files.setdefault(ver, candidate)
+        updates_path = directory / 'knowledge-updates.jsonl'
+        if updates_path.is_file() and not updates_path.is_symlink():
+            dir_resolved = directory.resolve()
+            invalid_versions: set[int] = set()
+            try:
+                lines = updates_path.read_text(encoding='utf-8').splitlines()
+            except OSError:
+                lines = []
+            for raw_line in lines:
+                raw_line = raw_line.strip()
+                if not raw_line:
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or entry.get('schema') != 'knowledge-update-entry/1':
+                    continue
+                ver_str = entry.get('version')
+                ver_num = version_number(ver_str)
+                if ver_num < 0:
+                    continue
+                rel_file = entry.get('file')
+                exp_sha = entry.get('sha256')
+                exp_commit = entry.get('commit')
+                exp_repo = entry.get('repository_id')
+                if (not isinstance(rel_file, str) or not rel_file
+                        or not isinstance(exp_sha, str) or not isinstance(exp_commit, str)
+                        or not isinstance(exp_repo, str)):
+                    invalid_versions.add(ver_num)
+                    knowledge_files.pop(ver_num, None)
+                    knowledge_entries.pop(ver_num, None)
+                    continue
+                if opening_repo_id is not None and exp_repo != opening_repo_id:
+                    invalid_versions.add(ver_num)
+                    knowledge_files.pop(ver_num, None)
+                    knowledge_entries.pop(ver_num, None)
+                    continue
+                rel_path = Path(rel_file)
+                if rel_path.is_absolute() or '..' in rel_path.parts:
+                    invalid_versions.add(ver_num)
+                    knowledge_files.pop(ver_num, None)
+                    knowledge_entries.pop(ver_num, None)
+                    continue
+                target = directory / rel_path
+                try:
+                    if target.is_symlink() or not target.is_file() or not target.resolve().is_relative_to(dir_resolved):
+                        raise OSError('unverified update file')
+                    raw_bytes = target.read_bytes()
+                    if hashlib.sha256(raw_bytes).hexdigest() != exp_sha:
+                        raise ValueError('sha256 mismatch')
+                    doc = json.loads(raw_bytes.decode('utf-8'))
+                    if (not isinstance(doc, dict)
+                            or doc.get('schema') != 'delivered-knowledge/7'
+                            or doc.get('version') != ver_str
+                            or doc.get('commit') != exp_commit
+                            or doc.get('repository_id') != exp_repo
+                            or doc.get('coverage') != entry.get('coverage')):
+                        raise ValueError('entry mismatch')
+                except (OSError, UnicodeDecodeError, ValueError):
+                    invalid_versions.add(ver_num)
+                    knowledge_files.pop(ver_num, None)
+                    knowledge_entries.pop(ver_num, None)
+                    continue
+                if ver_num not in invalid_versions:
+                    knowledge_files[ver_num] = target
+                    knowledge_entries[ver_num] = entry
+        else:
+            for folder in (run / 'curator-runner' / 'delivered', directory / 'knowledge'):
+                if folder.is_dir():
+                    for path in sorted(folder.iterdir()):
+                        match = version_re.match(path.name)
+                        if not (match and path.is_file() and not path.is_symlink()):
+                            continue
+                        ver_num = int(match.group(1))
+                        try:
+                            doc = json.loads(path.read_text(encoding='utf-8'))
+                        except (OSError, UnicodeDecodeError, ValueError):
+                            continue
+                        if (not isinstance(doc, dict)
+                                or doc.get('schema') != 'delivered-knowledge/7'
+                                or version_number(doc.get('version')) != ver_num):
+                            continue
+                        if opening_repo_id is not None and doc.get('repository_id') not in (None, opening_repo_id):
+                            continue
+                        knowledge_files[ver_num] = path
         working_state_files: dict[int, Path] = {}
         commits_dir = run / 'working-state-commits'
         if commits_dir.is_dir():
@@ -553,6 +646,7 @@ class SnapshotUpdateResolver:
             knowledge_files, working_state_files, opening_ordinal=opening_ordinal,
             opening_version=opening_version,
             session=session, indexed_sources=indexed_sources, available_sources=available_sources,
+            knowledge_entries=knowledge_entries, opening_repository_id=opening_repo_id,
         )
 
     def _ensure_proc(self) -> subprocess.Popen:
@@ -583,19 +677,70 @@ class SnapshotUpdateResolver:
                 proc.kill()
 
     def bind_telemetry(self, *, session: str | None = None, actor_id: str | None = None,
-                       commits: dict[int, dict] | None = None) -> None:
+                       commits: dict[int, dict] | None = None,
+                       knowledge_coverage: dict[int, object] | None = None) -> None:
         new_session = session if isinstance(session, str) and session else None
         new_actor = actor_id if isinstance(actor_id, str) and actor_id else None
         new_commits = dict(commits or {})
+        new_kcov = dict(knowledge_coverage or {})
         if (new_session == self._bound_session and new_actor == self._bound_actor_id
-                and new_commits == self._expected_commits):
+                and new_commits == self._expected_commits
+                and new_kcov == self._bound_knowledge_coverage):
             return
         self._bound_session = new_session
         self._bound_actor_id = new_actor
         self._expected_commits = new_commits
+        self._bound_knowledge_coverage = new_kcov
         self._ws_entry_cache.clear()
         self._ws_cache.clear()
         self._ws_cause_cache.clear()
+        self._verified_k_cache.clear()
+        self._cache.clear()
+        self._changes_since_cache.clear()
+        self._cut_briefing_chars_cache.clear()
+        self._cut_briefing_payload_cache.clear()
+        self._premise_notices_cache.clear()
+        self._plan_projection_cache.clear()
+        self._plan_refs_cache.clear()
+
+    def _knowledge_path(self, version: int | None) -> Path | None:
+        if version is None:
+            return None
+        if version in self._verified_k_cache:
+            return self._verified_k_cache[version]
+        path = self.knowledge_files.get(version)
+        if path is None or path.is_symlink() or not path.is_file():
+            self._verified_k_cache[version] = None
+            return None
+        try:
+            raw_bytes = path.read_bytes()
+            doc = json.loads(raw_bytes.decode('utf-8'))
+        except (OSError, UnicodeDecodeError, ValueError):
+            self._verified_k_cache[version] = None
+            return None
+        if (not isinstance(doc, dict)
+                or doc.get('schema') != 'delivered-knowledge/7'
+                or version_number(doc.get('version')) != version):
+            self._verified_k_cache[version] = None
+            return None
+        if self.opening_repository_id is not None and doc.get('repository_id') not in (None, self.opening_repository_id):
+            self._verified_k_cache[version] = None
+            return None
+        entry = self._knowledge_entries.get(version)
+        if entry is not None:
+            if (hashlib.sha256(raw_bytes).hexdigest() != entry.get('sha256')
+                    or doc.get('commit') != entry.get('commit')
+                    or doc.get('repository_id') != entry.get('repository_id')
+                    or doc.get('coverage') != entry.get('coverage')):
+                self._verified_k_cache[version] = None
+                return None
+        if version in self._bound_knowledge_coverage:
+            exp_cov = self._bound_knowledge_coverage[version]
+            if exp_cov is not None and doc.get('coverage') != exp_cov:
+                self._verified_k_cache[version] = None
+                return None
+        self._verified_k_cache[version] = path
+        return path
 
     def _validate_ws_state_digest(self, state: dict, expected_sha: str) -> bool:
         proc = self._ensure_proc()
@@ -715,8 +860,8 @@ class SnapshotUpdateResolver:
         cache_key = (prev_key, target_version, revision)
         if cache_key in self._cache:
             return self._cache[cache_key]
-        prev_path = self.knowledge_files.get(prev_key)
-        next_path = self.knowledge_files.get(target_version)
+        prev_path = self._knowledge_path(prev_key)
+        next_path = self._knowledge_path(target_version)
         if prev_path is None or next_path is None or self.has_missing_working_state(revision):
             self._cache[cache_key] = None
             return None
@@ -753,8 +898,8 @@ class SnapshotUpdateResolver:
                 self._cut_briefing_chars_cache.get(cache_key),
                 self._cut_briefing_payload_cache.get(cache_key),
             )
-        prev_path = self.knowledge_files.get(prev_key)
-        next_path = self.knowledge_files.get(target_version)
+        prev_path = self._knowledge_path(prev_key)
+        next_path = self._knowledge_path(target_version)
         if prev_path is None or next_path is None or (state is None and self.has_missing_working_state(revision)):
             self._changes_since_cache[cache_key] = None
             self._cut_briefing_chars_cache[cache_key] = None
@@ -832,7 +977,7 @@ class SnapshotUpdateResolver:
                         issued_sources: tuple[str, ...] = ()) -> str | None:
         if version is None or state is None or not isinstance(state, dict):
             return None
-        next_path = self.knowledge_files.get(version)
+        next_path = self._knowledge_path(version)
         if next_path is None:
             return None
         state_key = json.dumps(state, sort_keys=True, separators=(',', ':'))
@@ -866,7 +1011,7 @@ class SnapshotUpdateResolver:
                            issued_sources: tuple[str, ...] = ()) -> tuple[bool, dict | None]:
         if version is None or next_state is None or not isinstance(next_state, dict):
             return False, None
-        next_path = self.knowledge_files.get(version)
+        next_path = self._knowledge_path(version)
         if next_path is None:
             return False, None
         cache_key = (
@@ -910,8 +1055,8 @@ class SnapshotUpdateResolver:
         cache_key = (prev_key, target_version, revision, issued_sources)
         if state is None and cache_key in self._premise_notices_cache:
             return self._premise_notices_cache[cache_key]
-        prev_path = self.knowledge_files.get(prev_key)
-        next_path = self.knowledge_files.get(target_version)
+        prev_path = self._knowledge_path(prev_key)
+        next_path = self._knowledge_path(target_version)
         if prev_path is None or next_path is None or (state is None and self.has_missing_working_state(revision)):
             if state is None:
                 self._premise_notices_cache[cache_key] = None
@@ -940,7 +1085,7 @@ class SnapshotUpdateResolver:
         return notices
 
     def opening_briefing_tokens(self, opening_version: int, revision: int) -> int | None:
-        next_path = self.knowledge_files.get(opening_version)
+        next_path = self._knowledge_path(opening_version)
         if next_path is None or self.has_missing_working_state(revision):
             return None
         ws_path = self._working_state_path(revision)
@@ -1393,7 +1538,8 @@ def _bind_call_results(manifest_results, rows):
     return bound_rows, bound_indices, False
 
 
-def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings, update_plan_meta=None):
+def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings,
+              update_plan_meta=None, update_plan_refusals=None):
     operations, results, assistant = [], [], []
     by_call = defaultdict(list)
     for block in blocks:
@@ -1434,6 +1580,7 @@ def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings, up
             ]
     seen = Counter()
     update_plan_slots = []
+    update_plan_refusal_reasons = []
     bound_result_order = []
     for block_idx, block in enumerate(blocks):
         if not isinstance(block, Batch):
@@ -1454,6 +1601,8 @@ def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings, up
                     part_tool = next(iter(non_empty)) if len(non_empty) == 1 else None
             bound_result_order.append((call_id, r_idx, part_tool, result.part.get('sha256')))
             flat_res_idx = len(results)
+            if r_idx is not None and update_plan_refusals and (call_id, r_idx) in update_plan_refusals:
+                update_plan_refusal_reasons.append(update_plan_refusals[(call_id, r_idx)])
             if (isinstance(row, dict) and row.get('tool') == 'update_plan'
                     and not (row.get('result') or {}).get('isError')):
                 meta = (update_plan_meta or {}).get((call_id, r_idx))
@@ -1483,6 +1632,7 @@ def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings, up
         blocks, tuple(operations), assistant_chars(assistant, bound_starts, narration),
         results, ambiguous_binding=ambiguous_binding,
         update_plan_slots=tuple(update_plan_slots),
+        update_plan_refusal_reasons=tuple(update_plan_refusal_reasons),
         bound_result_order=tuple(bound_result_order),
     )
 
@@ -1554,6 +1704,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     synthetic_bridge_next_by_logical: dict[str, dict | None] = {}
     real_bridge_text_after_manifest_seq: dict[tuple[tuple[str, int], ...], dict | None] = {}
     recorded_ws_commits: dict[int, dict] = {}
+    recorded_knowledge_coverage: dict[int, object] = {}
     tool_starts = defaultdict(lambda: defaultdict(list))
     tool_results = defaultdict(lambda: defaultdict(list))
     narrations, cuts, estimates, images = {}, {}, {}, {}
@@ -1587,6 +1738,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     pending_reset_before_key = set()
     pending_update_plan_commit = {}
     update_plan_meta = defaultdict(dict)
+    update_plan_refusals = defaultdict(dict)
     plan_reaffirmed_ids = {}
     recent_calls: list[str] = []
     recent_reads: list[str] = []
@@ -1770,6 +1922,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 det_ev = ('tool_refused', row.get('tool'), cid, seq_idx, row.get('reason'))
                 pending_detector_events.append(det_ev)
                 pending_tool_detector_by_key[(request_id, cid, r_idx)] = det_ev
+                if row.get('tool') == 'update_plan':
+                    update_plan_refusals[request_id][(cid, r_idx)] = row.get('reason')
         elif kind == 'assistant-text':
             narrations[request_id] = row
             if row.get('text') == 'I have processed the tool results.':
@@ -1836,13 +1990,15 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         elif kind == 'knowledge-coverage' and row['stage'] == 'staged':
             if row.get('operation_id') is not None:
                 staged[version_number(row['version'])] = row['operation_id']
-        elif kind == 'knowledge-delivery' and row.get('outcome') == 'empty-suppressed':
-            version = max(version, version_number(row['version']))
-        elif (kind == 'knowledge-delivery' and row.get('outcome') == 'refused'
-              and row.get('reason') in ('context-capacity', 'superseded')):
-            ver = version_number(row.get('version'))
-            if ver >= 0 and ver not in pending_refused_candidates:
-                pending_refused_candidates.append(ver)
+        elif kind == 'knowledge-delivery':
+            deliv_ver = version_number(row.get('version'))
+            if deliv_ver >= 0 and 'coverage' in row and row.get('outcome') in ('delivered', 'undelivered', 'empty-suppressed'):
+                recorded_knowledge_coverage.setdefault(deliv_ver, row.get('coverage'))
+            if row.get('outcome') == 'empty-suppressed':
+                version = max(version, deliv_ver)
+            elif row.get('outcome') == 'refused' and row.get('reason') in ('context-capacity', 'superseded'):
+                if deliv_ver >= 0 and deliv_ver not in pending_refused_candidates:
+                    pending_refused_candidates.append(deliv_ver)
 
         if kind != 'context-manifest' or request_id not in starts:
             continue
@@ -1896,7 +2052,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         if count > retained_turns:
             turn = make_turn(surviving[-1], tool_starts[last_turn_request], tool_results[last_turn_request],
                              narrations.get(last_turn_request, {}), actor_header, encodings,
-                             update_plan_meta=update_plan_meta.get(last_turn_request))
+                             update_plan_meta=update_plan_meta.get(last_turn_request),
+                             update_plan_refusals=update_plan_refusals.get(last_turn_request))
             recorded_assistant_turns.append([block for block in surviving[-1] if not isinstance(block, Batch)])
             t_counts = Counter()
             last_batch_seq = None
@@ -2147,7 +2304,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                    opening_version=opening_version,
                    actor_id=actor_header.get('actor_id'),
                    session=actor_header.get('session'),
-                   recorded_ws_commits=recorded_ws_commits), encodings
+                   recorded_ws_commits=recorded_ws_commits,
+                   recorded_knowledge_coverage=recorded_knowledge_coverage), encodings
 
 
 @dataclass
@@ -2660,8 +2818,11 @@ def simulate(history, encodings, arm, calibration):
     prev_sim_cut = False
     reviewed_without_active = False
     bind_fn = getattr(history.update_resolver, 'bind_telemetry', None)
-    if callable(bind_fn) and (history.recorded_ws_commits or history.actor_id or history.session):
-        bind_fn(session=history.session, actor_id=history.actor_id, commits=history.recorded_ws_commits)
+    if callable(bind_fn) and (history.recorded_ws_commits or history.recorded_knowledge_coverage
+                              or history.actor_id or history.session):
+        bind_fn(session=history.session, actor_id=history.actor_id,
+                commits=history.recorded_ws_commits,
+                knowledge_coverage=history.recorded_knowledge_coverage)
     ws_reader_fn = getattr(history.update_resolver, 'working_state', None)
     ws_missing_fn = getattr(history.update_resolver, 'has_missing_working_state', None)
     cause_reader_fn = getattr(history.update_resolver, 'commit_cause', None)
@@ -2782,6 +2943,12 @@ def simulate(history, encodings, arm, calibration):
                 eff_ws_by_ordinal = {}
                 prev_ws_by_ordinal = {}
                 accrued_active_decisions += 1
+            if boundary.turn.update_plan_refusal_reasons and (
+                ws_diverged or last_delivered_version != prev_recorded_version
+            ):
+                indeterminate_from = boundary.request_id
+                indeterminate_reason = 'diverged-update-plan-refusal'
+                break
             if boundary.turn.update_plan_slots and (
                 ws_diverged or last_delivered_version != prev_recorded_version
             ):
@@ -3794,7 +3961,9 @@ def main(argv=None):
             )
             history.update_resolver = resolver
             resolver.bind_telemetry(
-                session=history.session, actor_id=history.actor_id, commits=history.recorded_ws_commits,
+                session=history.session, actor_id=history.actor_id,
+                commits=history.recorded_ws_commits,
+                knowledge_coverage=history.recorded_knowledge_coverage,
             )
             if history.boundaries:
                 open_ver = history.opening_version if history.opening_version is not None else history.boundaries[0].version

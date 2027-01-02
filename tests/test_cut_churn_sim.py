@@ -3658,3 +3658,62 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert tr_hist.boundaries[1].turn is not None
         assert tr_hist.boundaries[2].turn is not None
         assert tr_hist.boundaries[2].turn.blocks == [m_real_bridge]
+
+        # 85. A refused update_plan (e.g. unearned-ref at recorded v1) on a counterfactual arm whose
+        # adopted knowledge version differs marks the boundary indeterminate (`diverged-update-plan-refusal`)
+        # instead of replaying an impossible refusal and reporting `complete`.
+        ref_turn_plan = Turn(
+            [text_part('assistant', 'text', 'refused plan'),
+             Batch([Result(dict(text_part('tool', 'tool_result_text', '{"error":"working-state-reference-unearned","adopted_knowledge_version":"v1"}'),
+                                tool_call_id='ref-up-1', tool='update_plan'), [], [])])],
+            (), 12, [(70, [])],
+            update_plan_refusal_reasons=('working-state-reference-unearned',),
+        )
+        ref_b0 = replace(pre_hist.boundaries[0], request_id='ref-r1', version=0, commit_ordinal=0,
+                         staged_coverage={0: None}, version_arrived=False, attempts=[])
+        ref_b1 = replace(ref_b0, request_id='ref-r2', version=1, commit_ordinal=0,
+                         turn=Turn([text_part('assistant', 'text', 'a' * 206_500)], (operation_id(71),), 206_500, [(0, [])]),
+                         update_parts=[big_upd], staged_coverage={0: None, 1: operation_id(71)}, version_arrived=True)
+        ref_b2 = replace(ref_b0, request_id='ref-r3', version=1, commit_ordinal=0,
+                         turn=ref_turn_plan, update_parts=[], staged_coverage={0: None, 1: operation_id(71)}, version_arrived=False)
+        ref_h = replace(
+            pre_hist, hard_limit=110_000, context_reserve_tokens=50_000, max_tokens=1_000,
+            opening_version=0, unmatched_pre_dispatch_stop=None,
+            boundaries=[ref_b0, ref_b1, ref_b2],
+        )
+        ref_res = simulate(ref_h, pre_enc, (59, 20), wm_cal)
+        assert ref_res['comparison_status'] == 'indeterminate'
+        assert ref_res['indeterminate_from'] == 'ref-r3'
+        assert ref_res['indeterminate_reason'] == 'diverged-update-plan-refusal'
+
+        # 86. SnapshotUpdateResolver verifies later knowledge snapshots against knowledge-updates.jsonl
+        # (sha256, version, commit, repository_id, coverage) and rejects substituted vN.json files.
+        kv_run = Path(td) / 'verify-knowledge-updates'
+        kv_actor = kv_run / 'actors' / 'actor-1'
+        kv_kdir = kv_actor / 'knowledge'
+        kv_kdir.mkdir(parents=True)
+        kv_v0 = dict(empty_knowledge(), version='v0', commit='1' * 40, repository_id='2' * 40)
+        kv_v1 = dict(empty_knowledge(), version='v1', commit='3' * 40, repository_id='2' * 40)
+        (kv_actor / 'delivered-knowledge.json').write_text(json.dumps(kv_v0), encoding='utf-8')
+        kv_v1_bytes = json.dumps(kv_v1, separators=(',', ':')).encode('utf-8')
+        kv_v1_sha = sha256(kv_v1_bytes).hexdigest()
+        (kv_kdir / 'v1.json').write_bytes(kv_v1_bytes)
+        kv_entry = dict(
+            schema='knowledge-update-entry/1', version='v1', commit='3' * 40,
+            repository_id='2' * 40, file='knowledge/v1.json', sha256=kv_v1_sha,
+            coverage=kv_v1.get('coverage'),
+        )
+        (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(kv_entry) + '\n', encoding='utf-8')
+        kv_ok = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        try:
+            assert kv_ok._knowledge_path(1) == kv_kdir / 'v1.json'
+        finally:
+            kv_ok.close()
+        # Substituting v1.json bytes breaks sha256 verification -> snapshot rejected (returns None).
+        kv_v1_tampered = dict(kv_v1, commit='4' * 40)
+        (kv_kdir / 'v1.json').write_text(json.dumps(kv_v1_tampered), encoding='utf-8')
+        kv_bad = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        try:
+            assert kv_bad._knowledge_path(1) is None
+        finally:
+            kv_bad.close()
