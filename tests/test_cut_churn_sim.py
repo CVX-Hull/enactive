@@ -585,6 +585,10 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     host_path = directory / 'host.jsonl'
     host_path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     (session_dir / 'route.json').write_text(json.dumps(route))
+    from harness.computer.store import SessionStore
+    from harness.contracts import CAMPAIGN_RUN
+    (session_dir / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=session)))
+    SessionStore(session_dir, session).seal_and_close()
     trace, _ = reconstruct(read_actor(host_path, route, None))
     assert [row.coverage for row in trace.boundaries] == [(-1, None), (1, operation_id(1)), (2, operation_id(3))]
     assert [len(row.attempts) for row in trace.boundaries] == [1, 2, 1]
@@ -626,13 +630,34 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     assert not (session_dir / 'inside.json').exists()
     # Sealed bundle roots storing traces under run/actors/ resolve through read_path.
     import shutil
+    from harness.trace.snapshot import STORE as STORE_FILE
     from tools.cut_churn_sim import read_path
     nested_bundle = tmp_path / 'sealed-bundle'
     (nested_bundle / 'run').mkdir(parents=True)
-    shutil.copy2(session_dir / 'route.json', nested_bundle / 'run' / 'route.json')
+    for name in ('route.json', 'manifest.json', STORE_FILE):
+        shutil.copy2(session_dir / name, nested_bundle / 'run' / name)
     shutil.copytree(session_dir / 'actors', nested_bundle / 'run' / 'actors')
     found_nested = list(read_path(nested_bundle))
     assert len(found_nested) == 1 and found_nested[0][0] == nested_bundle / 'run' / 'actors' / 'actor-1'
+    # Unsealed runs (missing manifest or unsealed store) and wrong campaign schemas are rejected by CLI contract.
+    unsealed = tmp_path / 'unsealed'
+    (unsealed / 'actors').mkdir(parents=True)
+    shutil.copy2(session_dir / 'route.json', unsealed / 'route.json')
+    shutil.copytree(session_dir / 'actors' / 'actor-1', unsealed / 'actors' / 'actor-1')
+    with pytest.raises((OSError, ValueError)):
+        list(read_path(unsealed))
+    with pytest.raises((OSError, ValueError)):
+        list(read_path(unsealed / 'actors' / 'actor-1' / 'host.jsonl'))
+    (unsealed / 'manifest.json').write_text(json.dumps(dict(schema='campaign-run/19', session=session)))
+    with pytest.raises(ValueError):
+        list(read_path(unsealed))
+    (unsealed / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=session)))
+    unsealed_store = SessionStore(unsealed, session)
+    try:
+        with pytest.raises(ValueError):
+            list(read_path(unsealed))
+    finally:
+        unsealed_store.close()
 
 
 def test_consecutive_narration_refused_update_route_bridge_and_mcp_config(tmp_path):
@@ -2356,3 +2381,82 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         # 57. Shifted cut preamble includes the continuity block in prompt size (knowledge.mjs:654).
         p_shifted = cut_preamble(history(), boundary(), end=2, uncovered=0, briefing_chars=100, total_turns=4)
         assert p_shifted[0]['bytes'] > 100 + 500
+
+        # 58. Shifted cut uses the simulated replacement briefing payload to retire prior article updates.
+        art_delta = dict(
+            overflow=False,
+            article_changes=[dict(change='updated', id='shelter-guide', title='Shelter', lead='Roof leaks.')],
+        )
+        rep_briefing = dict(leads=[dict(id='shelter-guide', title='Shelter', lead='Roof leaks.')],
+                            world_situation=dict(rows=[]))
+
+        class CutBriefingResolver:
+            def __call__(self, prev_ver, target_ver, rev):
+                return ([], ())
+
+            def changes_since(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=()):
+                return {}
+
+            def cut_briefing(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=()):
+                assert recent_intents == ('check roof',)
+                assert recent_read_ids == ('shelter-guide',)
+                return (200, rep_briefing)
+
+        shifted_retire_trace = replace(
+            history(hard_limit=5_000),
+            update_resolver=CutBriefingResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-sr-1', version=1,
+                        turn=Turn([], (operation_id(1),), 14_000, []),
+                        update_parts=[text_part('user', 'text', 'u' * 600)],
+                        update_deltas=(art_delta,)),
+                replace(boundary(operation_id(1)), request_id='req-sr-2', version=2,
+                        turn=Turn([], (operation_id(2),), 16_100, []),
+                        briefing_payload=None,
+                        recent_intents=('check roof',),
+                        recent_read_ids=('shelter-guide',)),
+            ],
+        )
+        shifted_retire_res = simulate(shifted_retire_trace, {}, (59, 10), None)
+        assert shifted_retire_res['comparison_status'] == 'complete'
+        assert shifted_retire_res['cuts'] == {'rescue': 1}
+        assert shifted_retire_res['uncertain_carried_updates'] == 0
+
+        # 59. A rejected candidate that exceeds reserve even without its uncertain update does not halt replay.
+        uncertain_fact_delta = dict(overflow=False, added_facts=[dict(id='f-unc', text='Uncertain fact')])
+
+        class RejectEvenWithoutUncertainResolver:
+            def __call__(self, prev_ver, target_ver, rev):
+                return ([text_part('user', 'text', 'z' * 20_000)], (dict(overflow=False, added_facts=[]),))
+
+            def changes_since(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=()):
+                return None if target_ver == 3 else {}
+
+            def premise_notices(self, prev_ver, target_ver, rev, *, state=None):
+                return []
+
+        rej_uncertain_trace = replace(
+            history(hard_limit=10_000),
+            max_tokens=2_000,
+            context_reserve_tokens=5_000,
+            update_resolver=RejectEvenWithoutUncertainResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-ru-1', version=1,
+                        turn=Turn([], (operation_id(1),), 14_000, []),
+                        update_parts=[text_part('user', 'text', 'u' * 350)],
+                        update_deltas=(uncertain_fact_delta,),
+                        staged_coverage={1: None}, version_arrived=False),
+                replace(boundary(operation_id(1)), request_id='req-ru-2', version=3,
+                        turn=Turn([], (operation_id(2),), 14_000, []),
+                        fresh_briefing=3_500,
+                        update_parts=[text_part('user', 'text', 'z' * 28_000)],
+                        staged_coverage={1: None, 3: None}, version_arrived=True),
+                replace(boundary(operation_id(2)), request_id='req-ru-3', version=1,
+                        turn=Turn([], (operation_id(3),), 350, []),
+                        staged_coverage={1: operation_id(1), 3: None}, version_arrived=False),
+            ],
+        )
+        rej_uncertain_res = simulate(rej_uncertain_trace, {}, (59, 10), None)
+        assert rej_uncertain_res['comparison_status'] == 'complete'
+        assert rej_uncertain_res['requests'] == 3
+        assert rej_uncertain_res['uncertain_carried_updates'] == 0

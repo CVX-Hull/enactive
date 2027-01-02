@@ -24,12 +24,14 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.curator_host.runtime import DEFAULT_PRICES
-from tools.campaign_evidence import write_offline_report
+from tools.campaign_evidence import (
+    closed_campaign, sealed_actor_traces, sealed_store_pages, write_offline_report,
+)
 from tools.eviction_prefix_replay import (  # noqa: E402
     Batch, DEFAULT_PAYLOAD_LIMIT, EvaluationError, HOST_CHARS_PER_TOKEN, IMAGE_CHARS, WIRE_BYTES_CUT_WATERMARK,
-    WIRE_ENVELOPE_MARGIN, actor_names, base64_size, calibrate_billing, charge, chars,
+    WIRE_ENVELOPE_MARGIN, base64_size, calibrate_billing, charge, chars,
     common_prefix, decode_projection, estimate_usage, image_key, image_projection, image_ref,
-    marker, projection_size, rates_for, read_actor, read_json_file, render, run_archive_entry,
+    marker, projection_size, rates_for, read_actor, read_json_file, render,
     source_bytes, source_digest, text_part, tokens,
 )
 
@@ -219,6 +221,8 @@ class Boundary:
     refused_candidate_versions: tuple[int, ...] = ()
     detector_events: tuple = ()
     supersedes_pending_tail: bool = False
+    recent_intents: tuple[str, ...] = ()
+    recent_read_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -301,12 +305,26 @@ for await (const line of rl) {
   } else if (req.kind === 'changes_since') {
     const prev = load(req.prevPath);
     const next = load(req.nextPath);
+    const targetWs = req.wsState || ws;
     const { briefing, changesSince } = cutKnowledge(prev, next, {
-      workingState: ws && Array.isArray(ws.items) ? ws : emptyWorkingState(),
+      recentIntents: Array.isArray(req.recentIntents) ? req.recentIntents : [],
+      recentReadIds: Array.isArray(req.recentReadIds) ? req.recentReadIds : [],
+      workingState: targetWs && Array.isArray(targetWs.items) ? targetWs : emptyWorkingState(),
+      evidence: boardEvidence(next),
     });
+    let briefingPayload = null;
+    const lines = typeof briefing.text === 'string' ? briefing.text.split('\\n') : [];
+    if (lines.length >= 2) {
+      try {
+        briefingPayload = JSON.parse(lines[1]);
+      } catch {
+        briefingPayload = null;
+      }
+    }
     process.stdout.write(JSON.stringify({
       changes_since: changesSince.empty ? {} : changesSince,
       briefing_chars: briefing.text.length,
+      briefing_payload: briefingPayload,
     }) + '\\n');
   } else if (req.kind === 'premise_notices') {
     const prev = load(req.prevPath);
@@ -341,8 +359,9 @@ class SnapshotUpdateResolver:
         self.working_state_files = dict(working_state_files)
         self.opening_ordinal = opening_ordinal
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
-        self._changes_since_cache: dict[tuple[int, int, int], dict | None] = {}
-        self._cut_briefing_chars_cache: dict[tuple[int, int, int], int | None] = {}
+        self._changes_since_cache: dict[tuple, dict | None] = {}
+        self._cut_briefing_chars_cache: dict[tuple, int | None] = {}
+        self._cut_briefing_payload_cache: dict[tuple, dict | None] = {}
         self._premise_notices_cache: dict[tuple[int, int, int], list[tuple[str, str]] | None] = {}
         self._ws_cache: dict[int, dict | None] = {}
         self._ws_cause_cache: dict[int, str | None] = {}
@@ -486,66 +505,84 @@ class SnapshotUpdateResolver:
         self._cache[cache_key] = result
         return result
 
-    def changes_since(self, prev_version: int | None, target_version: int, revision: int) -> dict | None:
+    def _cut_knowledge(self, prev_version: int | None, target_version: int, revision: int,
+                       *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
+                       recent_read_ids: tuple[str, ...] = ()) -> tuple[dict | None, int | None, dict | None]:
         prev_key = -1 if prev_version is None else prev_version
-        if prev_key == target_version:
-            return {}
-        cache_key = (prev_key, target_version, revision)
-        if cache_key in self._changes_since_cache:
-            return self._changes_since_cache[cache_key]
+        state_key = (
+            json.dumps(state, sort_keys=True, separators=(',', ':'))
+            if state is not None else None
+        )
+        cache_key = (prev_key, target_version, revision, state_key, recent_intents, recent_read_ids)
+        if cache_key in self._cut_briefing_payload_cache:
+            return (
+                self._changes_since_cache.get(cache_key),
+                self._cut_briefing_chars_cache.get(cache_key),
+                self._cut_briefing_payload_cache.get(cache_key),
+            )
         prev_path = self.knowledge_files.get(prev_key)
         next_path = self.knowledge_files.get(target_version)
         if prev_path is None or next_path is None:
             self._changes_since_cache[cache_key] = None
-            return None
-        ws_path = self._working_state_path(revision)
+            self._cut_briefing_chars_cache[cache_key] = None
+            self._cut_briefing_payload_cache[cache_key] = None
+            return None, None, None
+        ws_path = self._working_state_path(revision) if state is None else None
         proc = self._ensure_proc()
         assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write(json.dumps(dict(
+        payload = dict(
             kind='changes_since',
             prevPath=str(prev_path), nextPath=str(next_path),
             wsPath=str(ws_path) if ws_path is not None else None,
-        )) + '\n')
+            recentIntents=list(recent_intents),
+            recentReadIds=list(recent_read_ids),
+        )
+        if state is not None:
+            payload['wsState'] = state
+        proc.stdin.write(json.dumps(payload) + '\n')
         proc.stdin.flush()
         raw = proc.stdout.readline()
         if not raw:
             err = proc.stderr.read() if proc.stderr else ''
-            raise EvaluationError(f'cut changes_since reconstruction failed: {err.strip()}')
+            raise EvaluationError(f'cut knowledge reconstruction failed: {err.strip()}')
         parsed = json.loads(raw)
         delta = parsed.get('changes_since')
+        b_chars = parsed.get('briefing_chars')
+        b_chars = b_chars if type(b_chars) is int else None
+        b_payload = parsed.get('briefing_payload')
+        b_payload = b_payload if isinstance(b_payload, dict) else None
         self._changes_since_cache[cache_key] = delta
-        b_chars = parsed.get('briefing_chars')
-        self._cut_briefing_chars_cache[cache_key] = b_chars if type(b_chars) is int else None
-        return delta
+        self._cut_briefing_chars_cache[cache_key] = b_chars
+        self._cut_briefing_payload_cache[cache_key] = b_payload
+        return delta, b_chars, b_payload
 
-    def cut_briefing_chars(self, prev_version: int | None, target_version: int, revision: int) -> int | None:
+    def changes_since(self, prev_version: int | None, target_version: int, revision: int,
+                      *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
+                      recent_read_ids: tuple[str, ...] = ()) -> dict | None:
         prev_key = -1 if prev_version is None else prev_version
-        cache_key = (prev_key, target_version, revision)
-        if cache_key in self._cut_briefing_chars_cache:
-            return self._cut_briefing_chars_cache[cache_key]
-        prev_path = self.knowledge_files.get(prev_key)
-        next_path = self.knowledge_files.get(target_version)
-        if prev_path is None or next_path is None:
-            self._cut_briefing_chars_cache[cache_key] = None
-            return None
-        ws_path = self._working_state_path(revision)
-        proc = self._ensure_proc()
-        assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write(json.dumps(dict(
-            kind='changes_since',
-            prevPath=str(prev_path), nextPath=str(next_path),
-            wsPath=str(ws_path) if ws_path is not None else None,
-        )) + '\n')
-        proc.stdin.flush()
-        raw = proc.stdout.readline()
-        if not raw:
-            err = proc.stderr.read() if proc.stderr else ''
-            raise EvaluationError(f'cut briefing reconstruction failed: {err.strip()}')
-        parsed = json.loads(raw)
-        self._changes_since_cache[cache_key] = parsed.get('changes_since')
-        b_chars = parsed.get('briefing_chars')
-        self._cut_briefing_chars_cache[cache_key] = b_chars if type(b_chars) is int else None
-        return self._cut_briefing_chars_cache[cache_key]
+        if prev_key == target_version:
+            return {}
+        return self._cut_knowledge(
+            prev_version, target_version, revision,
+            state=state, recent_intents=recent_intents, recent_read_ids=recent_read_ids,
+        )[0]
+
+    def cut_briefing_chars(self, prev_version: int | None, target_version: int, revision: int,
+                           *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
+                           recent_read_ids: tuple[str, ...] = ()) -> int | None:
+        return self._cut_knowledge(
+            prev_version, target_version, revision,
+            state=state, recent_intents=recent_intents, recent_read_ids=recent_read_ids,
+        )[1]
+
+    def cut_briefing(self, prev_version: int | None, target_version: int, revision: int,
+                     *, state: dict | None = None, recent_intents: tuple[str, ...] = (),
+                     recent_read_ids: tuple[str, ...] = ()) -> tuple[int | None, dict | None]:
+        _, b_chars, b_payload = self._cut_knowledge(
+            prev_version, target_version, revision,
+            state=state, recent_intents=recent_intents, recent_read_ids=recent_read_ids,
+        )
+        return b_chars, b_payload
 
     def premise_notices(self, prev_version: int | None, target_version: int, revision: int,
                         *, state: dict | None = None) -> list[tuple[str, str]] | None:
@@ -1068,6 +1105,9 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     pending_refused_candidates = []
     pending_detector_events = []
     plan_reaffirmed_ids = {}
+    recent_calls: list[str] = []
+    recent_reads: list[str] = []
+    read_id_re = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
     route = actor.route
 
     for event in actor.events:
@@ -1076,6 +1116,14 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         kind = event.type
         if kind == 'tool-start':
             tool_starts[request_id][row['tool_call_id']].append(row)
+            s_args = row.get('arguments') if isinstance(row.get('arguments'), dict) else None
+            intent_val = s_args.get('intent') if s_args is not None else None
+            if isinstance(intent_val, str) and intent_val.strip() and len(intent_val) <= 240:
+                if intent_val in recent_calls:
+                    recent_calls.remove(intent_val)
+                recent_calls.append(intent_val)
+                if len(recent_calls) > 5:
+                    recent_calls.pop(0)
         elif kind == 'tool-result':
             cid = row['tool_call_id']
             tool_results[request_id][cid].append(row)
@@ -1112,6 +1160,20 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     pass
             is_err = result_obj.get('isError') is True
             tname = row.get('tool')
+            if not is_err and tname in ('player_knowledge_read', 'player_knowledge_query'):
+                src_obj = rec_obj if isinstance(rec_obj, dict) else parsed_text
+                if isinstance(src_obj, dict):
+                    read_rows = src_obj.get('records') if tname == 'player_knowledge_read' else src_obj.get('results')
+                    if isinstance(read_rows, list):
+                        limit_n = 8 if tname == 'player_knowledge_read' else 3
+                        for item_row in reversed(read_rows[:limit_n]):
+                            rid = item_row.get('id') if isinstance(item_row, dict) else None
+                            if isinstance(rid, str) and read_id_re.fullmatch(rid):
+                                if rid in recent_reads:
+                                    recent_reads.remove(rid)
+                                recent_reads.append(rid)
+                                if len(recent_reads) > 8:
+                                    recent_reads.pop(0)
             completed_op = (
                 tname in ('computer_observe', 'computer_input')
                 and isinstance(rec_obj, dict)
@@ -1422,6 +1484,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             refused_candidate_versions=tuple(sorted(pending_refused_candidates, reverse=True)),
             detector_events=tuple(resolved_detector_events),
             supersedes_pending_tail=supersedes_pending_tail,
+            recent_intents=tuple(recent_calls),
+            recent_read_ids=tuple(recent_reads),
         ))
         pending_refused_candidates.clear()
         if is_recorded_cut:
@@ -1600,7 +1664,8 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
 
 def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
                *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None,
-               cut_briefing_resolver=None, ws_cut_validator=None, reuse_recorded_ws_refusal=True):
+               cut_briefing_resolver=None, cut_briefing_payload_resolver=None, post_cut_ws_getter=None,
+               ws_cut_validator=None, reuse_recorded_ws_refusal=True, drop_uncertain_updates=False):
     cut_marks = route_cut_marks(history.route)
     if cut_marks is None or boundary.cuts_disabled:
         return original, (), None, None
@@ -1647,16 +1712,34 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
     # produces an empty changesSince delta so representation depends only on the briefing.
     # Otherwise reconstruct changesSince from the sealed knowledge snapshots when available.
     ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
+    post_cut_ws = post_cut_ws_getter() if callable(post_cut_ws_getter) else None
+
+    def _call_resolver(fn, prev_v, cur_v, rev):
+        try:
+            return fn(
+                prev_v, cur_v, rev,
+                state=post_cut_ws,
+                recent_intents=boundary.recent_intents,
+                recent_read_ids=boundary.recent_read_ids,
+            )
+        except TypeError:
+            return fn(prev_v, cur_v, rev)
+
     effective_changes_since = boundary.changes_since
-    if effective_changes_since is None and last_cut_version is not None:
-        if boundary.version == last_cut_version:
-            effective_changes_since = {}
-        elif changes_since_resolver is not None:
-            effective_changes_since = changes_since_resolver(last_cut_version, boundary.version, ws_lookup)
-    effective_briefing_chars = (
-        cut_briefing_resolver(last_cut_version, boundary.version, ws_lookup)
-        if callable(cut_briefing_resolver) and last_cut_version is not None else None
-    )
+    effective_briefing_chars = None
+    resolved_briefing_payload = None
+    if covered_normal or uncovered_normal or rescue:
+        if effective_changes_since is None and last_cut_version is not None:
+            if boundary.version == last_cut_version:
+                effective_changes_since = {}
+            elif changes_since_resolver is not None:
+                effective_changes_since = _call_resolver(changes_since_resolver, last_cut_version, boundary.version, ws_lookup)
+        if callable(cut_briefing_payload_resolver) and last_cut_version is not None:
+            resolved = _call_resolver(cut_briefing_payload_resolver, last_cut_version, boundary.version, ws_lookup)
+            if isinstance(resolved, tuple) and len(resolved) == 2:
+                effective_briefing_chars, resolved_briefing_payload = resolved
+        elif callable(cut_briefing_resolver) and last_cut_version is not None:
+            effective_briefing_chars = _call_resolver(cut_briefing_resolver, last_cut_version, boundary.version, ws_lookup)
     effective_briefing_tokens = (
         tokens(effective_briefing_chars) if effective_briefing_chars is not None else boundary.fresh_briefing
     )
@@ -1665,7 +1748,7 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
         if (boundary.briefing_payload is not None
             and (boundary.recorded_cut_version is None or boundary.recorded_cut_version == boundary.version)
             and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version))
-        else None
+        else resolved_briefing_payload
     )
     indeterminate_trial = False
 
@@ -1685,6 +1768,8 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
                 if represented is True:
                     continue
                 if represented is None:
+                    if drop_uncertain_updates:
+                        continue
                     uncertain_updates += 1
                     indeterminate_trial = True
                 kept.append(replace(notice, at=max(notice.at, end), survived_cut=True))
@@ -2055,7 +2140,8 @@ def simulate(history, encodings, arm, calibration):
 
         ws_plan_meta: dict[str, object] = {'next_state': None, 'indeterminate': False}
 
-        def plan_candidate(include_updates, cand_boundary, *, drop_target_premises=False, premise_override=None):
+        def plan_candidate(include_updates, cand_boundary, *, drop_target_premises=False,
+                           premise_override=None, drop_uncertain_updates=False):
             ws_plan_meta['next_state'] = None
             ws_plan_meta['indeterminate'] = False
             cand_notices = list(notices)
@@ -2128,8 +2214,11 @@ def simulate(history, encodings, arm, calibration):
                 base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version,
                 changes_since_resolver=getattr(history.update_resolver, 'changes_since', None),
                 cut_briefing_resolver=getattr(history.update_resolver, 'cut_briefing_chars', None),
+                cut_briefing_payload_resolver=getattr(history.update_resolver, 'cut_briefing', None),
+                post_cut_ws_getter=lambda: ws_plan_meta['next_state'] or carried_ws_state,
                 ws_cut_validator=validator,
                 reuse_recorded_ws_refusal=not (ws_diverged or ws_unreconstructable),
+                drop_uncertain_updates=drop_uncertain_updates,
             )
 
         def held_view():
@@ -2186,6 +2275,18 @@ def simulate(history, encodings, arm, calibration):
                 and (history.context_reserve_tokens <= 0
                      or candidate_plan.tokens + history.context_reserve_tokens < context_window)
             )
+
+        def rejected_candidate_uncertain(rejected_plan, *plan_args, **plan_kwargs):
+            if not rejected_plan.uncertain_updates:
+                return 0
+            # Uncertainty on a rejected candidate can only alter host selection if dropping
+            # the uncertain carried updates would make that candidate fit.
+            saved_ws = (ws_plan_meta['next_state'], ws_plan_meta['indeterminate'])
+            try:
+                alt_plan, *_ = plan_candidate(*plan_args, **plan_kwargs, drop_uncertain_updates=True)
+            finally:
+                ws_plan_meta['next_state'], ws_plan_meta['indeterminate'] = saved_ws
+            return rejected_plan.uncertain_updates if fits_update_plan(alt_plan) else 0
 
         ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
         cand_uncertain = 0
@@ -2250,7 +2351,6 @@ def simulate(history, encodings, arm, calibration):
                     include_updates=bool(rec_parts), cand_boundary=trial_boundary,
                     premise_override=cand_premises,
                 )
-                cand_uncertain = max(cand_uncertain, trial_plan.uncertain_updates)
                 if fits_update_plan(trial_plan):
                     active_boundary = trial_boundary
                     cand_plan, cand_demand, cand_held_search, cand_event = (
@@ -2259,6 +2359,14 @@ def simulate(history, encodings, arm, calibration):
                     update_accepted = True
                     reconstructed_counterfactual_updates += 1
                     return True
+                cand_uncertain = max(
+                    cand_uncertain,
+                    rejected_candidate_uncertain(
+                        trial_plan,
+                        include_updates=bool(rec_parts), cand_boundary=trial_boundary,
+                        premise_override=cand_premises,
+                    ),
+                )
             return False
 
         if higher_cands:
@@ -2295,9 +2403,16 @@ def simulate(history, encodings, arm, calibration):
                 include_updates=bool(rec_parts), cand_boundary=active_boundary,
                 premise_override=cand_premises,
             )
-            cand_uncertain = max(cand_uncertain, cand_plan.uncertain_updates)
             update_accepted = True
             if not fits_update_plan(cand_plan):
+                cand_uncertain = max(
+                    cand_uncertain,
+                    rejected_candidate_uncertain(
+                        cand_plan,
+                        include_updates=bool(rec_parts), cand_boundary=active_boundary,
+                        premise_override=cand_premises,
+                    ),
+                )
                 if lower_cands and try_candidates(lower_cands):
                     pass
                 elif indeterminate_from is not None:
@@ -2334,9 +2449,15 @@ def simulate(history, encodings, arm, calibration):
                     used_resolved_update = True
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
                 include_updates=bool(active_boundary.update_parts), cand_boundary=active_boundary)
-            cand_uncertain = max(cand_uncertain, cand_plan.uncertain_updates)
             update_accepted = candidate_advance
             if update_accepted and not fits_update_plan(cand_plan):
+                cand_uncertain = max(
+                    cand_uncertain,
+                    rejected_candidate_uncertain(
+                        cand_plan,
+                        include_updates=bool(active_boundary.update_parts), cand_boundary=active_boundary,
+                    ),
+                )
                 if lower_cands and try_candidates(lower_cands):
                     pass
                 elif indeterminate_from is not None:
@@ -2666,20 +2787,40 @@ def simulate(history, encodings, arm, calibration):
 
 
 def read_path(path):
+    if path.is_symlink():
+        raise ValueError(f'{path}: input path must not be a symbolic link')
+    selected_actor = None
     if path.is_file() and path.name == 'host.jsonl':
-        path = path.parent
-    if (path / 'host.jsonl').is_file():
-        run, directories = path.parent.parent, [path]
+        actor_dir = path.parent
+        if actor_dir.is_symlink() or actor_dir.parent.name != 'actors':
+            raise ValueError(f'{path}: expected actors/<actor-id>/host.jsonl inside a sealed campaign-run/20 session')
+        selected_actor = actor_dir.name
+        run_input = actor_dir.parent.parent
+    elif (path / 'host.jsonl').is_file():
+        if path.parent.name != 'actors':
+            raise ValueError(f'{path}: expected an actors/<actor-id> directory inside a sealed campaign-run/20 session')
+        selected_actor = path.name
+        run_input = path.parent.parent
     else:
-        run = path / 'run' if not (path / 'actors').is_dir() and (path / 'run' / 'actors').is_dir() else path
-        directories = [run / 'actors' / name for name in actor_names(run, run_archive_entry(run) is not None)]
-    archive = run_archive_entry(run)
+        run_input = path
+    run, manifest = closed_campaign(run_input)
+    session = manifest['session']
+    next(sealed_store_pages(run, session))
+    traces = sealed_actor_traces(run, session)
+    if not traces:
+        raise ValueError(f'{run}: sealed campaign-run/20 session contains no actor traces')
+    if selected_actor is not None:
+        if selected_actor not in traces:
+            raise ValueError(f'{path}: actor {selected_actor!r} is not a sealed actor in {run}')
+        directories = [traces[selected_actor].parent]
+    else:
+        directories = [trace_path.parent for trace_path in traces.values()]
     for directory in directories:
         route_path = directory / 'route.json'
         if not route_path.exists():
             route_path = run / 'route.json'
         prompt = directory / 'prompt.txt'
-        yield (directory, read_actor(directory / 'host.jsonl', read_json_file(route_path), archive),
+        yield (directory, read_actor(directory / 'host.jsonl', read_json_file(route_path), None),
                chars(prompt.read_text()) if prompt.exists() else None)
 
 
