@@ -11,6 +11,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -19,6 +20,7 @@ from typing import BinaryIO
 
 from harness.finish_up import sync_directory
 from harness.jsonio import strict_loads
+from harness.watch_terminal import MAX_SAFE_INT
 
 SCHEMA = 'curator-knowledge/8'
 BRANCH = 'main'
@@ -28,6 +30,7 @@ IDENTITY = ('-c', 'user.name=enactive-gate', '-c', 'user.email=gate@localhost',
 _VERSION = re.compile(r'v(0|[1-9][0-9]*)')
 _OID = re.compile(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 _SCHEMA_ERROR = f'unsupported knowledge schema: expected {SCHEMA}; start a new repository'
+_RESTORE_KEYS = {'seq', 'wall', 'target_version'}
 
 
 class KnowledgeError(ValueError):
@@ -115,6 +118,15 @@ def _reject_nested_git(path: Path) -> None:
             raise KnowledgeError(f'Nested Git metadata could create a gitlink (mode 160000): {Path(directory) / ".git"}')
 
 
+def _reject_staged_nonregular(path: Path) -> None:
+    if not (path / '.git').exists():
+        return
+    for entry in _git(path, 'ls-files', '--stage', '-z').split(b'\0'):
+        if entry and (mode := entry.split(b' ', 1)[0]) != b'100644':
+            detail = 'gitlink (mode 160000)' if mode == b'160000' else f'non-regular mode {mode.decode()}'
+            raise KnowledgeError(f'Knowledge publication refused staged {detail}')
+
+
 class _GitObjects:
     """Read raw objects from one Git process, checking the hash of each distinct object."""
 
@@ -150,6 +162,28 @@ class _GitObjects:
             raise KnowledgeError(f'unexpected Git object type for {oid.decode()}')
         return body
 
+    def read_root_file(self, tree_oid: bytes, filename: str) -> bytes | None:
+        """Read one regular top-level file from a Git tree without expanding subdirectories."""
+        tree = self.read(tree_oid, b'tree')
+        if not tree:
+            raise KnowledgeError('unsupported snapshot layout')
+        width = len(tree_oid) // 2
+        cursor = 0
+        target = filename.encode('utf-8')
+        while cursor < len(tree):
+            end = tree.find(b'\0', cursor)
+            if end < 0 or end + 1 + width > len(tree):
+                raise KnowledgeError('invalid Git tree entry')
+            mode, sep, raw = tree[cursor:end].partition(b' ')
+            cursor = end + 1 + width
+            if not sep:
+                raise KnowledgeError('invalid Git tree entry')
+            if raw == target:
+                if mode != b'100644':
+                    detail = ' (gitlink 160000)' if mode == b'160000' else ''
+                    raise KnowledgeError('snapshot contains a non-regular file' + detail)
+                return self.read(tree[end + 1:cursor].hex().encode(), b'blob')
+        return None
     def snapshot(self, oid: bytes) -> dict[str, bytes]:
         files: dict[str, bytes] = {}
         self._read_tree(oid, '', files)
@@ -206,15 +240,53 @@ def _knowledge_metadata(data: bytes) -> dict:
     return metadata
 
 
+def _restore_record(value: object) -> bool:
+    """The durable `{seq, wall, target_version}` of one restore publication."""
+    return (isinstance(value, dict) and set(value) == _RESTORE_KEYS
+            and type(value['seq']) is int and 1 <= value['seq'] <= MAX_SAFE_INT
+            and type(value['wall']) in (int, float) and 0 < value['wall'] < math.inf
+            and type(value['target_version']) is int and 0 <= value['target_version'] <= MAX_SAFE_INT)
+
+
+def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
+    """Recover the restore record from the immutable commit reached by a published tag."""
+    target = None
+    record = None
+    try:
+        lines = message.decode().splitlines()
+    except UnicodeDecodeError as error:
+        raise KnowledgeError('tagged restore metadata is missing or invalid') from error
+    for line in lines:
+        if line.startswith('restored-from: '):
+            target = line.removeprefix('restored-from: ')
+        elif line.startswith('restore: '):
+            try:
+                record = strict_loads(line.removeprefix('restore: '), KnowledgeError)
+            except (ValueError, RecursionError) as error:
+                raise KnowledgeError('tagged restore metadata is missing or invalid') from error
+    if target is not None and (not _VERSION.fullmatch(target) or not _restore_record(record)
+                               or record['target_version'] != int(target[1:])):
+        raise KnowledgeError('tagged restore metadata is missing or invalid')
+    if target is None and record is not None:
+        raise KnowledgeError('tagged restore metadata has no target')
+    return target, record
+
+
 def _validate_trace_attribution(version: str, message: str) -> None:
     """Require software-owned trace-sessions attribution on every non-restore v1+ publication."""
-    lines = message.splitlines()
-    if any(line.startswith('restored-from: ') for line in lines) and any(line.startswith('restore: ') for line in lines):
+    target, record = tagged_restore(message.encode('utf-8'))
+    if target is not None and record is not None:
+        if int(target[1:]) >= _number(version):
+            raise KnowledgeError(f'{version}: tagged restore target {target} is not earlier than {version}')
         return
+    lines = message.splitlines()
     trailer = next((line.removeprefix('trace-sessions: ') for line in lines if line.startswith('trace-sessions: ')), None)
     if trailer is None:
         raise KnowledgeError(f'{version}: publication lacks required trace-sessions attribution')
-    value = strict_loads(trailer, KnowledgeError)
+    try:
+        value = strict_loads(trailer, KnowledgeError)
+    except (ValueError, RecursionError) as error:
+        raise KnowledgeError(f'{version}: tagged trace-sessions metadata is invalid') from error
     if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
         raise KnowledgeError(f'{version}: tagged trace-sessions metadata is invalid')
 
@@ -412,11 +484,6 @@ class Repository:
     def snapshots(self) -> LazySnapshots:
         """Pin the published Git history for lazy or batched reads of multiple versions."""
         tags, messages = self._verified_tags_with_messages()
-        if tags:
-            self._check_schema(tags[-1][0])
-            for version, _, _ in tags:
-                if _number(version) >= 1:
-                    _validate_trace_attribution(version, messages[version])
         return LazySnapshots(self.path, tags, messages=messages)
 
     def _verified_tags(self) -> list[tuple[str, bytes, bytes]]:
@@ -458,10 +525,20 @@ class Repository:
                     raise KnowledgeError(f'incompatible history at {version}: {error}') from error
                 verified.append((version, oid, headers[0][5:]))
                 parents = [oid]
+            if verified:
+                latest_meta = objects.read_root_file(verified[-1][2], 'knowledge.json')
+                if latest_meta is None:
+                    raise KnowledgeError(_SCHEMA_ERROR)
+                _knowledge_metadata(latest_meta)
+                for version, _, _ in verified:
+                    if _number(version) >= 1:
+                        _validate_trace_attribution(version, messages[version])
         return verified, messages
 
     def reconcile(self) -> None:
         """Discard unpublished work and return the writer to the highest tag."""
+        _reject_nested_git(self.path)
+        _reject_staged_nonregular(self.path)
         version = self.published()
         _git(self.path, 'reset', '-q', '--hard', version)
         _git(self.path, 'clean', '-fdxq')
@@ -479,6 +556,7 @@ class Repository:
 
     def _publish(self, files: dict[str, bytes], message: str, tag: str, *, delete: set[str] = frozenset()) -> None:
         _reject_nested_git(self.path)
+        _reject_staged_nonregular(self.path)
         targets = {_safe(name): data for name, data in files.items()}
         try:
             head = _git(self.path, 'rev-parse', '--verify', '-q', 'HEAD').decode().strip()
@@ -492,10 +570,7 @@ class Repository:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
             _git(self.path, 'add', '-A')
-            for entry in _git(self.path, 'ls-files', '--stage', '-z').split(b'\0'):
-                if entry and (mode := entry.split(b' ', 1)[0]) != b'100644':
-                    detail = 'gitlink (mode 160000)' if mode == b'160000' else f'non-regular mode {mode.decode()}'
-                    raise KnowledgeError(f'Knowledge publication refused staged {detail}')
+            _reject_staged_nonregular(self.path)
             _git(self.path, 'commit', '-q', '--no-verify', '-m', message)
             _git(self.path, 'tag', tag)
             _sync_published_tag(self.path, tag)

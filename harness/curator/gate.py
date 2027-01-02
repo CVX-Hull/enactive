@@ -8,7 +8,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 import fcntl
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -18,26 +17,17 @@ import uuid
 from harness.contracts import CURATOR_COVERAGE as COVERAGE, CURATOR_GATE as VERDICT
 from harness.finish_up import sync_directory
 from harness.jsonio import strict_loads
-from harness.watch_terminal import MAX_SAFE_INT
 
 from . import check, hint_resolutions, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
-from .knowledge import SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, parse_records
+from .knowledge import (
+    SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, _restore_record, parse_records, tagged_restore,
+)
 
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
 
 _RESULT_KEYS = {'schema', 'operation', 'operation_id', 'status', 'base_version', 'restored_from',
                 'version', 'submission', 'session', 'from_drafts', 'diagnostics', 'restore'}
-_RESTORE_KEYS = {'seq', 'wall', 'target_version'}
-
-
-def _restore_record(value: object) -> bool:
-    """The durable `{seq, wall, target_version}` of one restore publication: `seq` the 1-based position of
-    its row in this journal, `wall` the publication's wall clock, `target_version` the restored version's number."""
-    return (isinstance(value, dict) and set(value) == _RESTORE_KEYS
-            and type(value['seq']) is int and 1 <= value['seq'] <= MAX_SAFE_INT
-            and type(value['wall']) in (int, float) and 0 < value['wall'] < math.inf
-            and type(value['target_version']) is int and 0 <= value['target_version'] <= MAX_SAFE_INT)
 
 
 def _validate_verdict(row: object, number: int) -> None:
@@ -97,23 +87,6 @@ def journal_since(repo: Repository, offset: int, number: int, *, live: bool = Fa
 def journal(repo: Repository) -> list[dict]:
     """Read the active journal only under the current result contract."""
     return journal_since(repo, 0, 0)[2]
-
-
-def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
-    """Recover the restore record from the immutable commit reached by a published tag."""
-    target = None
-    record = None
-    for line in message.decode().splitlines():
-        if line.startswith('restored-from: '):
-            target = line.removeprefix('restored-from: ')
-        elif line.startswith('restore: '):
-            record = strict_loads(line.removeprefix('restore: '), KnowledgeError)
-    if target is not None and (not _VERSION.fullmatch(target) or not _restore_record(record)
-                               or record['target_version'] != int(target[1:])):
-        raise KnowledgeError('tagged restore metadata is missing or invalid')
-    if target is None and record is not None:
-        raise KnowledgeError('tagged restore metadata has no target')
-    return target, record
 
 
 def _tagged_trace_sessions(message: bytes) -> list[str] | None:

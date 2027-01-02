@@ -225,6 +225,15 @@ def test_published_export_refuses_legacy_schema_and_missing_trace_sessions(tmp_p
     with pytest.raises(KnowledgeError, match='trace-sessions'):
         export(tmp_path / 'pkg-unattributed', unattributed, version='v1')
 
+    # 3. Malformed restore trailers cannot bypass trace-sessions attribution in live export.
+    forged_restore = Repository(tmp_path / 'forged-restore', 'cdda')
+    forged_restore.ensure()
+    forged_restore.commit({'coverage.json': b'{}'}, 'Forged restore\n\nrestored-from: not-a-tag\nrestore: not-json')
+    with pytest.raises(KnowledgeError, match='tagged restore metadata|Invalid JSON'):
+        published(forged_restore, 'v1')
+    with pytest.raises(KnowledgeError, match='tagged restore metadata|Invalid JSON'):
+        export(tmp_path / 'pkg-forged', forged_restore, version='v1')
+
 
 def test_batched_snapshots_pin_versions_and_commit_ids(tmp_path):
     from harness.curator.knowledge import Repository

@@ -3053,3 +3053,17 @@ def test_publish_rejects_gitlink_at_the_index_boundary(tmp_path, monkeypatch):
     assert repo.published() == 'v0'
     assert git(repo.path, 'rev-parse', 'HEAD').strip().decode() == before
     assert b'nested' not in git(repo.path, 'ls-files', '--stage', '-z')
+
+
+def test_reconcile_rejects_staged_only_gitlink_before_erasing_evidence(tmp_path):
+    repo = make_repo(tmp_path)
+    before = repo.tag_commit('v0')
+    knowledge._git(repo.path, 'update-index', '--add', '--cacheinfo', f'160000,{before},nested')
+    with pytest.raises(KnowledgeError, match=r'gitlink \(mode 160000\)'):
+        repo.reconcile()
+    assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')
+    verdict = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('seed-fact'))]))
+    assert verdict['status'] == 'rejected'
+    assert any('gitlink (mode 160000)' in d for d in verdict['diagnostics'])
+    assert repo.published() == 'v0'
+    assert b'nested' in knowledge._git(repo.path, 'ls-files', '--stage', '-z')

@@ -127,7 +127,7 @@ def test_live_delivery_exports_hygiene_then_a_later_ingestion(tmp_path):
     coverage = json.loads(files['coverage.json'])
     coverage['last_step'] = 42
     ingestion = repo.commit_snapshot(files | {'coverage.json': json.dumps(coverage).encode()},
-                                     'Publish more admission evidence')
+                                     'Publish more admission evidence\n\ntrace-sessions: []')
     runner = SimpleNamespace(lock=Lock(), confirmed_numbers=[], last_hygiene_version=int(hygiene[1:]),
                              covered_prefix=lambda: dict(end=None, restore=None))
     directory = tmp_path/'curator'
