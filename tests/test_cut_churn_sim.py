@@ -1266,3 +1266,47 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         res_ws = SnapshotUpdateResolver.from_actor_dir(actor_dir)
         assert res_ws.opening_ordinal == 16
         assert res_ws._working_state_path(16) == actor_dir / 'working-state.json'
+
+    # 20. Counterfactual arm crossing pre-cut-watermark threshold synthesizes the warning even without a recorded line.
+    wm_attempts = [Attempt([text_part('user', 'text', 'ok')], dict(
+        usage_available=True, stop_reason='stop',
+        usage=dict(input=8_500, cacheRead=0, cacheWrite=0, output=50),
+    ))]
+    wm_trace = replace(
+        history(hard_limit=100_000),
+        route=dict(
+            max_context_images=59, context_image_block=20,
+            context_cut=dict(high_mark=10_000, low_mark=5_000, min_free=10),
+            model=dict(contextWindow=104_000, maxTokens=4_000,
+                       cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+        ),
+        boundaries=[
+            replace(
+                boundary(), request_id='req-wm-1',
+                turn=Turn([], (operation_id(1),), 30_000, []),  # ~8,571 tok inside [8,000, 10,000]
+                attempts=wm_attempts,
+                tail_lines=(),
+            ),
+            replace(
+                boundary(), request_id='req-wm-2',
+                turn=Turn([], (operation_id(2),), 100, []),
+                attempts=wm_attempts,
+                tail_lines=(),
+            ),
+        ],
+    )
+    wm_cal = BillingCalibration(0.0, 3.5, 0, 0, 0, 0, 0, 0, 0)
+    wm_with = simulate(wm_trace, {}, (59, 10), wm_cal)
+    wm_without = simulate(
+        replace(wm_trace, route={**wm_trace.route, 'context_cut': dict(high_mark=20_000, low_mark=5_000, min_free=10)}),
+        {}, (59, 10), wm_cal,
+    )
+    assert wm_with['prompt_tokens']['mean'] > wm_without['prompt_tokens']['mean']
+
+    # 21. Pre-dispatch refusal preceding a completed call with the same tool_call_id keeps tool_starts aligned.
+    from tools.cut_churn_sim import assistant_chars
+    refused_tc = dict(role='assistant', kind='tool_call', tool_call_id='dup-x', bytes=500, sha256='0' * 64)
+    ok_tc = dict(role='assistant', kind='tool_call', tool_call_id='dup-x', bytes=500, sha256='1' * 64)
+    aligned_starts = {'dup-x': [None, dict(tool='computer_input', arguments=dict(keys=['a']))]}
+    # Occurrence 0 (refused) uses serialized wire bytes (500); occurrence 1 uses decoded tool + args (~28 chars).
+    assert assistant_chars([refused_tc, ok_tc], aligned_starts, {}) < 600
