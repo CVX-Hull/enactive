@@ -230,6 +230,39 @@ class Drafts:
             os.replace(staged, target / 'manifest.json')
             sync_directory(target)
 
+    def _sync_tree(self, directory: Path) -> None:
+        def fail(exc: OSError) -> None:
+            raise exc
+
+        for current, _, names in os.walk(directory, topdown=False, onerror=fail):
+            for name in names:
+                with (Path(current) / name).open('rb') as stream:
+                    os.fsync(stream.fileno())
+            sync_directory(Path(current))
+
+    def _verified_archived(self, draft_id: str) -> tuple[dict, dict[str, bytes]] | None:
+        from harness.trace.sidecar import ManifestError, validate
+
+        target = self.archive / draft_id
+        manifest_path = target / 'manifest.json'
+        if not manifest_path.is_file():
+            return None
+        try:
+            raw = manifest_path.read_text(encoding='utf-8')
+            manifest = json.loads(raw)
+            validate(manifest)
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError, ManifestError) as exc:
+            raise UnsafeTree(f'archived draft {draft_id!r} manifest invalid: {exc}') from exc
+        if manifest['kind'] != 'draft' or manifest['id'] != draft_id:
+            raise UnsafeTree(f'archived draft {draft_id!r} manifest identity mismatch')
+        if manifest['lifecycle']['state'] not in ('abandoned', 'promoted'):
+            raise UnsafeTree(f'archived draft {draft_id!r} has non-terminal state')
+        files = {
+            k: v for k, v in read_tree(target, limit=MAX_DRAFT_BYTES * 2).items()
+            if not _reserved_manifest(k)
+        }
+        return manifest, files
+
     def _retire_active_dir(self, draft_id: str) -> None:
         source = self.root / draft_id
         retired_parent = Path(mkdtemp(dir=self.staging, prefix='tmp-'))
@@ -242,12 +275,23 @@ class Drafts:
         sync_directory(self.staging)
 
     def reconcile_archived(self) -> list[str]:
-        """Finish retiring any active copy whose durable archived copy already exists."""
+        """Verify archive durability and finish retiring any active copy already archived."""
         retired: list[str] = []
         for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
             draft_id = directory.name
-            if not (self.archive / draft_id / 'manifest.json').is_file():
+            verified = self._verified_archived(draft_id)
+            if verified is None:
                 continue
+            _, archived_files = verified
+            active_files = {
+                k: v for k, v in read_tree(directory, limit=MAX_DRAFT_BYTES * 2).items()
+                if not _reserved_manifest(k)
+            }
+            if digest(archived_files) != digest(active_files):
+                raise UnsafeTree(f'cannot retire active draft {draft_id!r}: archived payload differs')
+            # Ensure the archive directory and its files are durable before removing the active copy.
+            self._sync_tree(self.archive / draft_id)
+            sync_directory(self.archive)
             self._retire_active_dir(draft_id)
             retired.append(draft_id)
         return retired
@@ -266,12 +310,14 @@ class Drafts:
         }
         payload = files | {'manifest.json': self._manifest_bytes(manifest)}
         if target.exists():
-            existing = {
-                k: v for k, v in read_tree(target, limit=MAX_DRAFT_BYTES * 2).items()
-                if not _reserved_manifest(k)
-            }
+            verified = self._verified_archived(draft_id)
+            if verified is None:
+                raise UnsafeTree(f'cannot archive draft {draft_id!r}: archive already exists')
+            _, existing = verified
             if digest(existing) != digest(files):
                 raise UnsafeTree(f'cannot archive draft {draft_id!r}: archive already exists')
+            self._sync_tree(target)
+            sync_directory(self.archive)
         else:
             write_generation(payload, target, self.staging)
             sync_directory(self.archive)
@@ -292,7 +338,7 @@ class Drafts:
         excluded = set(excluded_sessions)
         out = []
         for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
-            if (self.archive / directory.name / 'manifest.json').is_file():
+            if self._verified_archived(directory.name) is not None:
                 continue
             manifest = self._manifest(directory.name)
             if manifest['lifecycle']['state'] not in states:

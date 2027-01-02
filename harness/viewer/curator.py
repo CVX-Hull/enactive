@@ -307,32 +307,34 @@ def read_drafts(root, after, limit, *, select=None):
     size = total = lineage = 0
     rows = []
     failure = None
-    archived_ids: set[str] = set()
-    try:
-        for draft_id, entry in rooted_entries(root, 'drafts-archive'):
-            if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISLNK(entry.st_mode)):
-                continue
-            status, _, _ = read_rooted(root, 'drafts-archive', draft_id, 'manifest.json')
-            if status != 'missing':
-                archived_ids.add(draft_id)
-    except FileNotFoundError:
-        pass
-    for bucket in sorted(DRAFT_BUCKETS):
+    # Scan `drafts` first and `drafts-archive` second, then resolve archive precedence by draft ID
+    # before fingerprinting and pagination. Because archival publishes `drafts-archive/<id>` before
+    # retiring `drafts/<id>`, scanning active before archive guarantees a concurrent publication can
+    # never surface the same draft ID twice.
+    scanned: dict[str, list[tuple[str, str, dict | None, bytes | None]]] = {}
+    for bucket in ('drafts', 'drafts-archive'):
+        bucket_rows: list[tuple[str, str, dict | None, bytes | None]] = []
         try:
             entries = rooted_entries(root, bucket)
         except FileNotFoundError:
+            scanned[bucket] = bucket_rows
             continue
         for draft_id, entry in entries:
             if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISLNK(entry.st_mode)):
-                continue
-            if bucket == 'drafts' and draft_id in archived_ids:
-                # Durable archive is authoritative if an archive operation crashed before retiring drafts/<id>.
                 continue
             status, snapshot, data = read_rooted(root, bucket, draft_id, 'manifest.json')
             if status == 'missing':
                 continue
             if status == 'unreadable':
                 return status, None, [], 0, 0
+            bucket_rows.append((draft_id, status, snapshot, data))
+        scanned[bucket] = bucket_rows
+    archived_ids = {draft_id for draft_id, _, _, _ in scanned['drafts-archive']}
+    for bucket in sorted(DRAFT_BUCKETS):
+        for draft_id, status, snapshot, data in scanned.get(bucket, ()):
+            if bucket == 'drafts' and draft_id in archived_ids:
+                # Durable archive is authoritative when both active and archived copies are present.
+                continue
             sha.update(json.dumps((bucket, draft_id, snapshot['sha256'], snapshot['bytes']),
                                   separators=(',', ':')).encode() + b'\n')
             size += snapshot['bytes']

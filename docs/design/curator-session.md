@@ -316,7 +316,7 @@ evidence.
 
 ## Drafts
 
-A draft is a container (`curator-draft-manifest/2`, kind `draft`).
+A draft is a container (`container-manifest/1`, kind `draft`).
 - **Lifecycle.** `open` until it goes 3 sessions untouched, then `stale`. After 3 more
   untouched sessions it becomes `abandoned` and is archived.
 - **Renewal.** A session that writes to a draft renews it.

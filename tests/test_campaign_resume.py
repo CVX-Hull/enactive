@@ -2543,3 +2543,52 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         Drafts(empty_repo.state).list()
     empty_resp = viewer_drafts((('empty', empty_repo.state),), 'empty', 0, 20, None)
     assert empty_resp['source_status'] == 'unsupported' and empty_resp['items'] == []
+
+    # 19. reconcile_archived() refuses a corrupt or mismatched archive instead of deleting the active copy,
+    # and read_drafts() never reports a draft ID twice even if archival publishes between scanning `drafts`
+    # and `drafts-archive`.
+    bad_arch_repo = Repository(tmp_path / 'bad-arch-draft', 'cdda')
+    bad_arch_repo.ensure()
+    bad_arch_drafts = Drafts(bad_arch_repo.state)
+    bad_src = tmp_path / 'bad-arch-src'
+    (bad_src / 'guarded').mkdir(parents=True)
+    (bad_src / 'guarded' / 'memo.md').write_text('verified active copy', encoding='utf-8')
+    bad_arch_drafts.collect(bad_src, 's01', {}, age=False, trace_sessions=(parent_sid,))
+    # Corrupt archive manifest must fail closed and preserve the active copy.
+    (bad_arch_drafts.archive / 'guarded').mkdir(parents=True)
+    (bad_arch_drafts.archive / 'guarded' / 'manifest.json').write_text('{corrupt', encoding='utf-8')
+    with pytest.raises(containers.UnsafeTree, match='manifest invalid'):
+        bad_arch_drafts.reconcile_archived()
+    assert (bad_arch_drafts.root / 'guarded' / 'memo.md').read_text(encoding='utf-8') == 'verified active copy'
+    # Valid manifest with diverging payload must also fail closed and preserve the active copy.
+    good_arch_manifest = json.loads((bad_arch_drafts.root / 'guarded' / 'manifest.json').read_text(encoding='utf-8'))
+    good_arch_manifest['lifecycle']['state'] = 'abandoned'
+    (bad_arch_drafts.archive / 'guarded' / 'manifest.json').write_text(json.dumps(good_arch_manifest), encoding='utf-8')
+    (bad_arch_drafts.archive / 'guarded' / 'memo.md').write_text('truncated', encoding='utf-8')
+    with pytest.raises(containers.UnsafeTree, match='archived payload differs'):
+        bad_arch_drafts.reconcile_archived()
+    assert (bad_arch_drafts.root / 'guarded' / 'memo.md').read_text(encoding='utf-8') == 'verified active copy'
+    # Concurrent archival interleaving in spectator: archive appears AFTER `drafts` scan and BEFORE
+    # `drafts-archive` scan; spectator must still report `guarded` exactly once as archived.
+    import harness.viewer.curator as viewer_curator
+    (bad_arch_drafts.archive / 'guarded' / 'manifest.json').unlink()
+    (bad_arch_drafts.archive / 'guarded' / 'memo.md').unlink()
+    (bad_arch_drafts.archive / 'guarded').rmdir()
+    orig_rooted_entries = viewer_curator.rooted_entries
+
+    def interleaved_rooted_entries(root_fd, *parts):
+        result = orig_rooted_entries(root_fd, *parts)
+        if parts == ('drafts',):
+            (bad_arch_drafts.archive / 'guarded').mkdir(parents=True, exist_ok=True)
+            (bad_arch_drafts.archive / 'guarded' / 'manifest.json').write_text(
+                json.dumps(good_arch_manifest), encoding='utf-8',
+            )
+            (bad_arch_drafts.archive / 'guarded' / 'memo.md').write_text('verified active copy', encoding='utf-8')
+        return result
+
+    with patch.object(viewer_curator, 'rooted_entries', side_effect=interleaved_rooted_entries):
+        interleaved_resp = viewer_drafts((('race', bad_arch_repo.state),), 'race', 0, 20, None)
+    assert interleaved_resp['source_status'] == 'available'
+    assert [(r['id'], r['bucket'], r['state']) for r in interleaved_resp['items']] == [
+        ('guarded', 'archived', 'abandoned'),
+    ]
