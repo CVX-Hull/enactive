@@ -1375,20 +1375,36 @@ def simulate(history, encodings, arm, calibration):
     ws_diverged = False
     ws_unreconstructable = False
     prev_recorded_cut = False
+    reviewed_without_active = False
+    ws_reader_fn = getattr(history.update_resolver, 'working_state', None)
+    cause_reader_fn = getattr(history.update_resolver, 'commit_cause', None)
+
+    def _ws_has_active(state) -> bool:
+        items = (state.get('items') if isinstance(state, dict) else None) or []
+        return any(isinstance(item, dict) and item.get('status') == 'active' for item in items)
+
     for boundary in history.boundaries:
         if boundary.turn is not None:
             turns.append(boundary.turn)
             if boundary.commit_ordinal != last_ws_ordinal:
                 accrued_active_decisions = 0
-                cause_reader = getattr(history.update_resolver, 'commit_cause', None)
-                cause = cause_reader(boundary.commit_ordinal) if callable(cause_reader) else None
+                prev_ord = last_ws_ordinal
+                curr_ord = boundary.commit_ordinal
+                cause = cause_reader_fn(curr_ord) if callable(cause_reader_fn) else None
+                if callable(ws_reader_fn) and isinstance(prev_ord, int) and isinstance(curr_ord, int) and curr_ord > prev_ord:
+                    for ord_i in range(prev_ord + 1, curr_ord + 1):
+                        step_cause = cause_reader_fn(ord_i) if callable(cause_reader_fn) else None
+                        if step_cause == 'cut':
+                            continue
+                        if _ws_has_active(ws_reader_fn(ord_i - 1)) or _ws_has_active(ws_reader_fn(ord_i)):
+                            reviewed_without_active = False
                 if not ws_diverged:
                     carried_ws_state = None
-                elif cause == 'cut' or (cause is None and prev_recorded_cut and boundary.commit_ordinal == (last_ws_ordinal or 0) + 1):
+                elif cause == 'cut' or (cause is None and prev_recorded_cut and curr_ord == (prev_ord or 0) + 1):
                     pass
                 else:
                     ws_unreconstructable = True
-                last_ws_ordinal = boundary.commit_ordinal
+                last_ws_ordinal = curr_ord
             else:
                 accrued_active_decisions += 1
         base_notices = list(notices)
@@ -1649,6 +1665,7 @@ def simulate(history, encodings, arm, calibration):
             cut_revision += 1
             sim_cuts_count += 1
             accrued_active_decisions = 0
+            reviewed_without_active = False
             if ws_plan_meta['next_state'] is not None:
                 carried_ws_state = ws_plan_meta['next_state']
             last_cut_version = active_boundary.version
@@ -1680,6 +1697,11 @@ def simulate(history, encodings, arm, calibration):
             # !cut_restored, not yet emitted in this window, and candidate growth in [floor, high_mark];
             # synthesize pre-cut-watermark when a counterfactual arm crosses the threshold without a
             # recorded line. strategic-review and recurrence-cue remain eligible after restore (host.mjs:2618-2639).
+            ws_state = (
+                carried_ws_state if carried_ws_state is not None
+                else (ws_reader_fn(ws_lookup) if callable(ws_reader_fn) else None)
+            )
+            has_active = _ws_has_active(ws_state)
             growth = plan.tokens - plan.briefing
             watermark_eligible = (
                 cut_marks is not None and not applied and not boundary.cut_restored
@@ -1687,26 +1709,22 @@ def simulate(history, encodings, arm, calibration):
                 and watermark_floor <= growth <= cut_marks['high_mark']
             )
             has_recorded_watermark = any(kind == 'pre-cut-watermark' for kind, _ in advisory_events)
+            is_no_active_review = lambda text: 'active_unchanged_cuts:' not in text
             eligible_advisories = [
                 (kind, text) for kind, text in advisory_events
                 if (kind != 'pre-cut-watermark' or watermark_eligible)
                 and (not applied or kind != 'recurrence-cue')
+                and not (kind == 'strategic-review' and not has_active and reviewed_without_active
+                         and is_no_active_review(text))
             ]
             if watermark_eligible and not has_recorded_watermark:
-                ws_reader = getattr(history.update_resolver, 'working_state', None)
-                ws_state = carried_ws_state if carried_ws_state is not None else (ws_reader(ws_lookup) if callable(ws_reader) else None)
                 eligible_advisories.insert(0, ('pre-cut-watermark', pre_cut_watermark_text(ws_state)))
-            has_recorded_strategic = any(kind == 'strategic-review' for kind, _ in advisory_events)
-            if applied and not has_recorded_strategic:
-                ws_reader = getattr(history.update_resolver, 'working_state', None)
-                ws_state = carried_ws_state if carried_ws_state is not None else (ws_reader(ws_lookup) if callable(ws_reader) else None)
-                items = (ws_state.get('items') if isinstance(ws_state, dict) else None) or []
-                has_active = any(isinstance(item, dict) and item.get('status') == 'active' for item in items)
-                if not has_active:
-                    eligible_advisories.append((
-                        'strategic-review',
-                        'There is no active item. Consider whether to set an active item or continue gathering evidence.',
-                    ))
+            has_recorded_strategic = any(kind == 'strategic-review' for kind, _ in eligible_advisories)
+            if applied and not has_recorded_strategic and not has_active and not reviewed_without_active:
+                eligible_advisories.append((
+                    'strategic-review',
+                    'There is no active item. Consider whether to set an active item or continue gathering evidence.',
+                ))
             if eligible_advisories:
                 existing_tail = (notices[-1] if notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail'
                                  else None)
@@ -1726,6 +1744,9 @@ def simulate(history, encodings, arm, calibration):
                                    tokens=plan.tokens + added_tokens, heuristic=plan.heuristic + added_tokens)
                     if any(kind == 'pre-cut-watermark' for kind, _ in eligible_advisories):
                         next_steps['pre-cut-watermark'] = 1
+                    if any(kind == 'strategic-review' and is_no_active_review(text)
+                           for kind, text in eligible_advisories) and not has_active:
+                        reviewed_without_active = True
         if plan.blocked:
             stop_reason = 'context-image-limit'
         elif plan.tokens >= history.hard_limit:

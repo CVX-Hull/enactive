@@ -1507,3 +1507,32 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert two_cut_res['held_back'] == {'working-state-cut-invalid': 1}
         finally:
             ws_res2.close()
+
+        # 28. Counterfactual arm suppresses a recorded no-active-item strategic-review when it already
+        # emitted one without a simulated cut or active-item plan transition (reviewedWithoutActive).
+        no_active_line = ('strategic-review',
+                          'There is no active item. Consider whether to set an active item or continue gathering evidence.')
+        sr_dup_trace = replace(
+            history(hard_limit=50_000),
+            route=dict(
+                max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+                model=dict(contextWindow=54_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=BoardStateResolver([]),
+            boundaries=[
+                replace(boundary(), request_id='req-dup-1', version=1, commit_ordinal=1,
+                        turn=Turn([], (operation_id(1),), 700, []), attempts=wm_attempts,
+                        tail_lines=(no_active_line,)),
+                replace(boundary(), request_id='req-dup-2', version=1, commit_ordinal=1,
+                        turn=Turn([], (operation_id(2),), 700, []), attempts=wm_attempts,
+                        tail_lines=(no_active_line,)),
+            ],
+        )
+        sr_single_trace = replace(sr_dup_trace, boundaries=[
+            sr_dup_trace.boundaries[0],
+            replace(sr_dup_trace.boundaries[1], tail_lines=()),
+        ])
+        sr_dup_res = simulate(sr_dup_trace, {}, (59, 10), wm_cal)
+        sr_single_res = simulate(sr_single_trace, {}, (59, 10), wm_cal)
+        assert sr_dup_res['prompt_tokens'] == sr_single_res['prompt_tokens']
