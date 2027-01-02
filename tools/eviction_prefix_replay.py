@@ -120,6 +120,12 @@ class Result:
     images: list[dict]
     content: list[dict]
     occurrence: int = 0
+    slot_id: int | None = None
+
+    def slot_key(self, image):
+        if self.slot_id is not None:
+            return (self.slot_id, image_key(image))
+        return image_slot_key(image, self.occurrence)
 
     def render(self, omitted, encodings=None):
         if not self.images:
@@ -131,7 +137,7 @@ class Result:
                 texts.append(item['text'])
             elif item['type'] == 'image_reference':
                 image = by_index[item['image_index']]
-                slot = image_slot_key(image, self.occurrence)
+                slot = self.slot_key(image)
                 if slot in omitted:
                     hidden.append(dict(canonical_image(image), role='tool', state='omitted'))
                     texts.append(marker(image))
@@ -221,6 +227,55 @@ def decode_projection(parts, result_content):
                 images.extend(result.images)
         blocks.append(Batch(results, bridge))
     return blocks, images
+
+
+def _conversation_block_signature(block):
+    if isinstance(block, Batch):
+        return (
+            'batch',
+            tuple(
+                (r.part['tool_call_id'], tuple(image_ref(p) for p in r.images),
+                 json.dumps(r.content, sort_keys=True, separators=(',', ':')))
+                for r in block.results
+            ),
+        )
+    return ('part', block.get('role'), block.get('kind'), block.get('sha256'))
+
+
+def assign_stable_result_ids(blocks, previous_history, next_result_id, *, cut_removed_turns=0):
+    """Assign monotonic cross-request `slot_id`s to Batch results that survive across context cuts."""
+    current = [
+        (_conversation_block_signature(b), b)
+        for b in blocks
+        if isinstance(b, Batch) or b.get('role') == 'assistant'
+    ]
+    cur_sigs = [sig for sig, _ in current]
+    prev_sigs = [sig for sig, _ in previous_history]
+    min_drop = 1 if (cut_removed_turns > 0 and prev_sigs) else 0
+    matched_k = len(prev_sigs)
+    for k in range(min_drop, len(prev_sigs) + 1):
+        suffix_len = len(prev_sigs) - k
+        if suffix_len <= len(cur_sigs) and prev_sigs[k:] == cur_sigs[:suffix_len]:
+            matched_k = k
+            break
+    matched_len = len(prev_sigs) - matched_k
+    new_history = []
+    for idx, (sig, block) in enumerate(current):
+        if idx < matched_len:
+            slot_ids = previous_history[matched_k + idx][1]
+            if isinstance(block, Batch):
+                for result, sid in zip(block.results, slot_ids):
+                    result.slot_id = sid
+        else:
+            if isinstance(block, Batch):
+                slot_ids = tuple(range(next_result_id, next_result_id + len(block.results)))
+                next_result_id += len(block.results)
+                for result, sid in zip(block.results, slot_ids):
+                    result.slot_id = sid
+            else:
+                slot_ids = ()
+        new_history.append((sig, slot_ids))
+    return new_history, next_result_id
 
 
 def render(blocks, omitted, encodings=None, *, followed_by_user=False, requires_bridge=None):
@@ -374,7 +429,7 @@ class Projection:
         uncovered_turns = cut.get('uncovered_turns') if cut_applied else 0
         covered_cut = cut_applied and uncovered_turns == 0
         image_keys = [
-            image_slot_key(p, r.occurrence)
+            r.slot_key(p)
             for b in blocks if isinstance(b, Batch) for r in b.results for p in r.images
         ]
         if self.name == 'baseline':
@@ -393,7 +448,8 @@ class Projection:
         else:
             indices, blocked = image_projection(count, protected, self.peak, self.block, self.pin)
         omitted = {image_keys[i] for i in indices}
-        parts = render(blocks, omitted, self.encodings)
+        requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        parts = render(blocks, omitted, self.encodings, requires_bridge=requires_bridge)
         sent = set(image_keys) - omitted
         recent = route['max_context_images'] - route['context_image_block']
         image_count, text_bytes = projection_size(parts)
@@ -673,6 +729,8 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
     previous, previous_sent, previous_omitted = [], set(), set()
     previous_id, previous_logical = None, None
     omission_increase = False
+    previous_block_history = []
+    next_result_id = 0
     plan_updates = 0
     deliveries = defaultdict(list)
     for event in events:
@@ -719,8 +777,11 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
         blocks, images = decode_projection(observed, content)
+        cut_removed_turns = (cut.get('removed_turns') or 0) if cut_applied else 0
+        previous_block_history, next_result_id = assign_stable_result_ids(
+            blocks, previous_block_history, next_result_id, cut_removed_turns=cut_removed_turns)
         slot_images = [
-            (image_slot_key(p, r.occurrence), p)
+            (r.slot_key(p), p)
             for b in blocks if isinstance(b, Batch) for r in b.results for p in r.images
         ]
         omitted = {slot for slot, p in slot_images if p['state'] == 'omitted'}

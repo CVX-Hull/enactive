@@ -674,8 +674,11 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     ]
     div_res = simulate(div_trace, {}, (59, 10), None)
     assert div_res['diverged_update_baselines'] == 1
+    assert div_res['comparison_status'] == 'indeterminate'
+    assert div_res['indeterminate_from'] == 'request-3'
+    assert div_res['indeterminate_reason'] == 'diverged-update-baseline'
+    assert div_res['requests'] == 2
     assert div_res['cuts'] == {}
-    assert div_res['held_back'] == {'uncovered': 1}
 
     # 1b. Same baseline-divergence check applies to a silent v3 arrival (empty update_parts) after refusing v2.
     silent_div = replace(div_trace, boundaries=[
@@ -685,8 +688,11 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     ])
     silent_div_res = simulate(silent_div, {}, (59, 10), None)
     assert silent_div_res['diverged_update_baselines'] == 1
+    assert silent_div_res['comparison_status'] == 'indeterminate'
+    assert silent_div_res['indeterminate_from'] == 'request-3'
+    assert silent_div_res['indeterminate_reason'] == 'diverged-update-baseline'
+    assert silent_div_res['requests'] == 2
     assert silent_div_res['cuts'] == {}
-    assert silent_div_res['held_back'] == {'uncovered': 1}
 
     # 2. An update trial that is image-blocked (31 protected images on 30/10) must not commit a counted cut
     # before stopping on context-image-limit.
@@ -763,5 +769,44 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     skipped_trace.boundaries = [*v1_turns, v2_skipped, v2_next]
     skipped_res = simulate(skipped_trace, {}, (59, 10), None)
     assert skipped_res['skipped_cut_version_advances'] == 1
+    assert skipped_res['comparison_status'] == 'indeterminate'
+    assert skipped_res['indeterminate_from'] == 'request-11'
+    assert skipped_res['indeterminate_reason'] == 'skipped-cut-version-advance'
+    assert skipped_res['requests'] == 10
     assert skipped_res['cuts'] == {}
-    assert skipped_res['held_back'] == {'below-min-free': 1}
+
+    # 6. Stable cross-request result identity across a context cut keeps the surviving duplicate slot's ID,
+    # so evicting the surviving occurrence after the first occurrence was cut is detected in previous_sent & omitted.
+    from tools.eviction_prefix_replay import BRIDGE_PART, Projection, assign_stable_result_ids, marker as replay_marker
+    b_before, _ = decode_projection(parts, content)
+    hist1, next_id = assign_stable_result_ids(b_before, [], 0, cut_removed_turns=0)
+    sent_before = {r.slot_key(p) for b in b_before if hasattr(b, 'results') for r in b.results for p in r.images}
+    assert len(sent_before) == 2
+    second_key_before = b_before[2].results[0].slot_key(b_before[2].results[0].images[0])
+    # After a context cut drops the first occurrence, only the second occurrence survives and is now omitted.
+    omitted_part = dict(role='tool', kind='image', state='omitted', tool_call_id=call_id, image_index=0,
+                        sha256='1' * 64, bytes=75)
+    omitted_tr = dict(text_part('tool', 'tool_result_text', 'ok\n' + replay_marker(omitted_part)), tool_call_id=call_id)
+    b_after, imgs_after = decode_projection([text_part('assistant', 'text', 'next'), omitted_tr, omitted_part], content)
+    hist2, next_id2 = assign_stable_result_ids(b_after, hist1, next_id, cut_removed_turns=1)
+    assert next_id2 == next_id
+    omitted_after_cut = {r.slot_key(p) for b in b_after if hasattr(b, 'results') for r in b.results for p in r.images}
+    assert omitted_after_cut == {second_key_before}
+    assert (sent_before & omitted_after_cut) == {second_key_before}
+
+    # 7. Projection.evaluate restores an omitted image with BRIDGE_PART when route compat requiresAssistantAfterToolResult.
+    compat_route = dict(
+        max_context_images=59, context_image_block=20,
+        model=dict(contextWindow=128_000, maxTokens=4_000,
+                   cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1),
+                   compat=dict(requiresAssistantAfterToolResult=True)),
+    )
+    arm = Projection('restore-bridge', peak=59, block=20)
+    restored_parts, _, _ = arm.evaluate(
+        route=compat_route, blocks=b_after, images=imgs_after, observed_size=(0, omitted_tr['bytes']),
+        projection=dict(protected_images=1, blocked=False),
+        context=dict(heuristic_tokens=100, tokens=100, usage_tokens=0),
+        cut=None, briefing_tokens=0, usage=None, rates=None, calibration=None,
+        payload_bytes=None, omission_increase=False,
+    )
+    assert BRIDGE_PART in restored_parts

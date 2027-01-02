@@ -846,6 +846,8 @@ def simulate(history, encodings, arm, calibration):
     uncertain_carried_updates = 0
     skipped_cut_version_advances = 0
     diverged_update_baselines = 0
+    indeterminate_from = None
+    indeterminate_reason = None
     blocked_at = None
     stop_reason = None
     for boundary in history.boundaries:
@@ -936,9 +938,12 @@ def simulate(history, encodings, arm, calibration):
             and last_delivered_version is not None
             and last_delivered_version < prev_recorded_before
         )
-        if held_stale or baseline_diverged:
-            if baseline_diverged:
-                diverged_update_baselines += 1
+        if baseline_diverged:
+            diverged_update_baselines += 1
+            indeterminate_from = boundary.request_id
+            indeterminate_reason = 'diverged-update-baseline'
+            break
+        if held_stale:
             active_boundary = held_view()
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
                 include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
@@ -992,7 +997,10 @@ def simulate(history, encodings, arm, calibration):
             )
             if skipped_cut_advance:
                 skipped_cut_version_advances += 1
-            elif update_accepted:
+                indeterminate_from = boundary.request_id
+                indeterminate_reason = 'skipped-cut-version-advance'
+                break
+            if update_accepted:
                 last_delivered_version = max(last_delivered_version or -1, active_boundary.version)
                 last_delivered_coverage = active_boundary.coverage
                 last_delivered_briefing = active_boundary.fresh_briefing
@@ -1080,7 +1088,9 @@ def simulate(history, encodings, arm, calibration):
         return dict(mean=round(mean(values), 2), p95=sorted(values)[ceil(.95 * len(values)) - 1]) if values else None
 
     result = dict(
-        requests=len(retained), blocked_at=blocked_at, stop_reason=stop_reason, cuts=tally(cut_events, 'cut'),
+        requests=len(retained), comparison_status='indeterminate' if indeterminate_from else 'complete',
+        indeterminate_from=indeterminate_from, indeterminate_reason=indeterminate_reason,
+        blocked_at=blocked_at, stop_reason=stop_reason, cuts=tally(cut_events, 'cut'),
         held_back=tally(cut_events, 'held-back'), mid_window_eviction_rewrites=rewrites,
         uncertain_carried_updates=uncertain_carried_updates,
         skipped_cut_version_advances=skipped_cut_version_advances,
@@ -1165,11 +1175,19 @@ def markdown(report):
                 stats = row[key]
                 return f'{stats["mean"]} / {stats["p95"]}' if stats else '—'
 
+            usd_cell = (
+                f'indeterminate from {row["indeterminate_from"]} (prefix {row["estimated_usd"]})'
+                if row.get('comparison_status') == 'indeterminate' else row['estimated_usd']
+            )
             lines.append(f'| {arm} | {row["requests"]} | {counts("cuts")} | {counts("held_back")} | '
                          f'{row["mid_window_eviction_rewrites"]} | {distribution("retained_images")} | '
                          f'{distribution("prompt_tokens")} | {row["estimated_cache_read_tokens"]} / '
-                         f'{row["estimated_cache_write_tokens"]} | {row["estimated_usd"]} |')
+                         f'{row["estimated_cache_write_tokens"]} | {usd_cell} |')
         for arm, row in actor['arms'].items():
+            if row.get('comparison_status') == 'indeterminate':
+                lines.extend(['', f'{arm} comparison is indeterminate from {row["indeterminate_from"]} '
+                              f'({row["indeterminate_reason"]}): counterfactual mid-segment knowledge updates '
+                              'could not be reconstructed from the sealed trace.'])
             if row['blocked_at']:
                 lines.extend(['', f'{arm} reached {row["stop_reason"]} at {row["blocked_at"]}.'])
             if row.get('uncertain_carried_updates'):
