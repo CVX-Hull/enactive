@@ -1310,3 +1310,49 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     aligned_starts = {'dup-x': [None, dict(tool='computer_input', arguments=dict(keys=['a']))]}
     # Occurrence 0 (refused) uses serialized wire bytes (500); occurrence 1 uses decoded tool + args (~28 chars).
     assert assistant_chars([refused_tc, ok_tc], aligned_starts, {}) < 600
+
+    # 22. Explicit zero prompt usage produces $0 prompt spend and does not apply calibration floor or seed cache.
+    from tools.cut_churn_sim import billing
+    zero_attempt = Attempt([text_part('user', 'text', 'ok')], dict(
+        usage_available=True, stop_reason='stop',
+        usage=dict(input=0, cacheRead=0, cacheWrite=0, output=0),
+    ))
+    floor_cal = BillingCalibration(0.0, 3.5, 200, 0, 0, 0, 0, 0, 0)
+    zero_bill = billing(zero_attempt, [text_part('user', 'text', 'ok')], None, None, floor_cal, wm_trace.route)
+    assert zero_bill['cacheRead'] == 0 and zero_bill['input'] == 0 and zero_bill['usd'] == 0 and zero_bill['prompt_zero'] is True
+
+    # 23. Counterfactual cut with empty board (no active item) synthesizes strategic-review advisory.
+    class BoardStateResolver:
+        def __init__(self, items):
+            self._items = items
+
+        def __call__(self, prev_ver, target_ver, ordinal):
+            return ([], ())
+
+        def changes_since(self, prev_ver, target_ver, ordinal):
+            return {}
+
+        def working_state(self, ordinal):
+            return dict(items=self._items)
+
+    sr_trace = replace(
+        history(hard_limit=5_000),
+        route=dict(
+            max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+            model=dict(contextWindow=9_000, maxTokens=4_000,
+                       cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+        ),
+        boundaries=[
+            replace(boundary(), request_id='req-sr-1', version=1,
+                    turn=Turn([], (operation_id(1),), 14_000, []), attempts=wm_attempts),
+            replace(boundary(operation_id(1)), request_id='req-sr-2', version=1,
+                    turn=Turn([], (operation_id(2),), 14_000, []), attempts=wm_attempts),
+        ],
+    )
+    sr_empty = simulate(replace(sr_trace, update_resolver=BoardStateResolver([])), {}, (59, 10), wm_cal)
+    sr_active = simulate(
+        replace(sr_trace, update_resolver=BoardStateResolver([dict(id='p1', status='active', progress={})])),
+        {}, (59, 10), wm_cal,
+    )
+    assert sr_empty['cuts'] == {'rescue': 1} and sr_active['cuts'] == {'rescue': 1}
+    assert sr_empty['prompt_tokens']['mean'] > sr_active['prompt_tokens']['mean']

@@ -1202,13 +1202,21 @@ def billing(attempt, parts, previous, previous_cached, calibration, route):
     usage = attempt.response.get('usage') if attempt.response.get('usage_available') else None
     if usage is None:
         return None
+    raw_prompt = sum(usage.get(key, 0) for key in ('input', 'cacheRead', 'cacheWrite'))
+    rates = dict(rates_for(route, attempt.response))
+    if raw_prompt == 0:
+        output_tokens = usage.get('output', 0)
+        return dict(
+            input=0, output=output_tokens, cacheRead=0, cacheWrite=0,
+            usd=charge(output_tokens, rates['output']) if output_tokens else Decimal(0),
+            prompt_zero=True,
+        )
     sent, text_bytes = projection_size(parts)
     observed_sent, observed_text = projection_size(attempt.parts)
     is_append = None if previous is None else common_prefix(previous, parts) == len(previous)
     write, uncached, read = estimate_usage(
         usage, sent - observed_sent, text_bytes - observed_text, calibration,
         pure_append=is_append, previous_cached=previous_cached)
-    rates = dict(rates_for(route, attempt.response))
     prompt_total = write + uncached + read
     model_id = (route.get('model') or {}).get('id') if isinstance(route, dict) else None
     long_tier = frozen_long_prompt(model_id)
@@ -1221,7 +1229,8 @@ def billing(attempt, parts, previous, previous_cached, calibration, route):
         }
     estimated_usd = sum(charge(count, rates[field]) for field, count in
                         [('input', uncached), ('output', usage['output']), ('cacheRead', read), ('cacheWrite', write)])
-    return dict(input=uncached, output=usage['output'], cacheRead=read, cacheWrite=write, usd=estimated_usd)
+    return dict(input=uncached, output=usage['output'], cacheRead=read, cacheWrite=write, usd=estimated_usd,
+                prompt_zero=False)
 
 
 def cut_record(cut):
@@ -1476,6 +1485,17 @@ def simulate(history, encodings, arm, calibration):
                 ws_reader = getattr(history.update_resolver, 'working_state', None)
                 ws_state = ws_reader(ws_lookup) if callable(ws_reader) else None
                 eligible_advisories.insert(0, ('pre-cut-watermark', pre_cut_watermark_text(ws_state)))
+            has_recorded_strategic = any(kind == 'strategic-review' for kind, _ in advisory_events)
+            if applied and not has_recorded_strategic:
+                ws_reader = getattr(history.update_resolver, 'working_state', None)
+                ws_state = ws_reader(ws_lookup) if callable(ws_reader) else None
+                items = (ws_state.get('items') if isinstance(ws_state, dict) else None) or []
+                has_active = any(isinstance(item, dict) and item.get('status') == 'active' for item in items)
+                if not has_active:
+                    eligible_advisories.append((
+                        'strategic-review',
+                        'There is no active item. Consider whether to set an active item or continue gathering evidence.',
+                    ))
             if eligible_advisories:
                 existing_tail = (notices[-1] if notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail'
                                  else None)
@@ -1525,15 +1545,18 @@ def simulate(history, encodings, arm, calibration):
         for attempt in boundary.attempts:
             bill = billing(attempt, parts, previous_billed, previous_cached, calibration, history.route)
             if bill is not None:
-                estimated.update(bill)
+                estimated.update({k: bill[k] for k in ('input', 'output', 'cacheRead', 'cacheWrite', 'usd')})
                 if attempt.response.get('reported_cost_usd') is not None:
                     modeled_estimated_usd += bill['usd']
-                previous_billed = parts
-                previous_cached = bill['cacheRead'] + bill['cacheWrite']
-                prompt = previous_cached + bill['input']
-                prompts.append(prompt)
                 raw_usage = attempt.response.get('usage') or {}
                 raw_prompt = sum(raw_usage.get(key, 0) for key in ('input', 'cacheRead', 'cacheWrite'))
+                if not bill.get('prompt_zero'):
+                    previous_billed = parts
+                    previous_cached = bill['cacheRead'] + bill['cacheWrite']
+                    prompt = previous_cached + bill['input']
+                    prompts.append(prompt)
+                else:
+                    prompt = 0
                 if attempt is boundary.attempts[-1] and attempt.response.get('stop_reason') not in {'error', 'aborted'}:
                     # Mirror host.mjs contextTokens: all-zero usage keeps the previous measured anchor;
                     # positive prompt usage updates it; output-only usage falls back to heuristic (None).
