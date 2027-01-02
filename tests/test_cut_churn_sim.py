@@ -1853,3 +1853,37 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert reconciled_rw is not None
         assert reconciled_rw['active_unchanged_cuts'] == 0
         assert reconciled_rw['items'][0]['progress']['rewrites'] == 1
+
+        # 40. Reaffirming an active item's ref resets counterfactual active_unchanged_cuts even when recorded is 0 -> 0.
+        reaff_before = _active_board(0)
+        reaff_after = {**_active_board(0), 'revision': 2}
+        reaff_carried = _active_board(2)
+        reaff_reconciled = _reconcile_update_plan_state(
+            reaff_carried, reaff_before, reaff_after, 1, reaffirmed_ids=frozenset({'p1'}),
+        )
+        assert reaff_reconciled is not None
+        assert reaff_reconciled['active_unchanged_cuts'] == 0
+
+        # 41. A one-turn over-capacity boundary (no cuttable prefix) does not trigger working-state-cut-invalid.
+        ws_calls = []
+        class RejectCutResolver:
+            def advance_working_state_cut(self, ordinal, accrued=0, *, state=None):
+                ws_calls.append(ordinal)
+                return (False, None)
+        one_turn_trace = replace(
+            history(hard_limit=500),
+            route=dict(
+                max_context_images=59, context_image_block=20,
+                context_cut=dict(high_mark=100, low_mark=50, min_free=2),
+                model=dict(contextWindow=1_000, maxTokens=500,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            update_resolver=RejectCutResolver(),
+            boundaries=[
+                replace(boundary(), request_id='req-one-1', commit_ordinal=1,
+                        turn=Turn([], (operation_id(1),), 5_000, [])),
+            ],
+        )
+        one_turn_res = simulate(one_turn_trace, {}, (59, 20), None)
+        assert ws_calls == []
+        assert one_turn_res['held_back'].get('working-state-cut-invalid', 0) == 0

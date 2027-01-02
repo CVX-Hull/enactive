@@ -135,6 +135,7 @@ class History:
     max_tokens: int = 0
     has_handoff: bool = True
     update_resolver: object = None
+    plan_reaffirmed_ids: dict = field(default_factory=dict)
 
 
 _NODE_UPDATE_SCRIPT = """
@@ -537,7 +538,8 @@ def capacity_warning_line(room, *, first, has_handoff, control_active=False, has
     return f'Host context capacity is approaching. {wrap_up} {support} About {room} tokens of room remain before the host must stop.'
 
 
-def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, accrued: int) -> dict | None:
+def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, accrued: int,
+                                 reaffirmed_ids=()) -> dict | None:
     """Apply a recorded update_plan transition (prev_rec -> next_rec) onto a counterfactual arm's carried board."""
     if not all(isinstance(d, dict) and isinstance(d.get('items'), list) and 'cut_count' in d and 'revision' in d
                for d in (carried, prev_rec, next_rec)):
@@ -589,6 +591,7 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
         next_active is not None
         and prev_rec_active is not None and next_rec_active is not None
         and prev_rec_active['id'] == next_rec_active['id']
+        and next_active['id'] not in reaffirmed_ids
         and active_rewrite_delta == 0
         and next_rec.get('active_unchanged_cuts', 0) == prev_rec.get('active_unchanged_cuts', 0)
         and (
@@ -847,6 +850,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     previous_tail = []
     previous_update_keys = []
     pending_refused_candidates = []
+    plan_reaffirmed_ids = {}
     route = actor.route
 
     for event in actor.events:
@@ -907,6 +911,25 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 if ordinal is not None:
                     commit_ordinal = ordinal
                     pending_cut_ordinal = None
+                    if row.get('cause') == 'update_plan':
+                        cid = row.get('tool_call_id')
+                        starts_for_call = tool_starts[request_id].get(cid) if cid is not None else None
+                        start_row = (
+                            next((s for s in reversed(starts_for_call) if isinstance(s, dict)), None)
+                            if starts_for_call else None
+                        )
+                        reaffirm = (
+                            (start_row.get('arguments') or {}).get('reaffirm_refs')
+                            if isinstance(start_row, dict) and isinstance(start_row.get('arguments'), dict)
+                            else None
+                        )
+                        if isinstance(reaffirm, list):
+                            ids = frozenset(
+                                ref['item_id'] for ref in reaffirm
+                                if isinstance(ref, dict) and isinstance(ref.get('item_id'), str)
+                            )
+                            if ids:
+                                plan_reaffirmed_ids[ordinal] = ids
                 revision += 1
         elif kind == 'control-accepted':
             control_active = True
@@ -1079,7 +1102,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     return History(system_parts, opening_parts, system_tokens, assignment_chars, opening_briefing,
                    fixed_bytes, model['contextWindow'] - model['maxTokens'], route, boundaries,
                    context_reserve_tokens=route.get('context_reserve_tokens', 0),
-                   max_tokens=model['maxTokens'], has_handoff=has_handoff), encodings
+                   max_tokens=model['maxTokens'], has_handoff=has_handoff,
+                   plan_reaffirmed_ids=plan_reaffirmed_ids), encodings
 
 
 @dataclass
@@ -1226,7 +1250,8 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
     retry_search = search_key != held_search
     covered_normal = bool(demand) and eligible >= minimum and retry_search
     uncovered_normal = tier_two and limit - start >= minimum and retry_search
-    if covered_normal or uncovered_normal or not hard_fit:
+    rescue = not hard_fit and limit - start > 0
+    if covered_normal or uncovered_normal or rescue:
         recorded_ws_invalid = (
             boundary.recorded_cut.get('outcome') == 'held-back'
             and boundary.recorded_cut.get('reason') == 'working-state-cut-invalid'
@@ -1502,23 +1527,16 @@ def simulate(history, encodings, arm, calibration):
                             continue
                         prev_step_ws = ws_reader_fn(ord_i - 1)
                         next_step_ws = ws_reader_fn(ord_i)
-                        prev_act = _active_item(prev_step_ws)
-                        next_act = _active_item(next_step_ws)
-                        if prev_act is not None or next_act is not None:
-                            reviewed_without_active = False
-                        if isinstance(next_step_ws, dict) and next_step_ws.get('active_unchanged_cuts', 0) == 0:
-                            reviewed_active = None
-                        if next_act is None:
-                            reviewed_active_span = None
-                        elif prev_act is None or next_act.get('id') != prev_act.get('id'):
-                            reviewed_active_span = (
-                                next_act['id'], (next_act.get('progress') or {}).get('cuts', 0),
-                            ) if isinstance(next_act.get('id'), str) else None
+                        prev_eff_ws = carried_ws_state if (ws_diverged and carried_ws_state is not None) else prev_step_ws
+                        prev_act = _active_item(prev_eff_ws)
                         if ws_diverged and not ws_unreconstructable:
                             step_acc = plan_accrued if not applied_plan_accrued else 0
                             applied_plan_accrued = True
                             reconciled = (
-                                _reconcile_update_plan_state(carried_ws_state, prev_step_ws, next_step_ws, step_acc)
+                                _reconcile_update_plan_state(
+                                    carried_ws_state, prev_step_ws, next_step_ws, step_acc,
+                                    reaffirmed_ids=history.plan_reaffirmed_ids.get(ord_i, ()),
+                                )
                                 if carried_ws_state is not None else None
                             )
                             if reconciled is not None:
@@ -1526,6 +1544,18 @@ def simulate(history, encodings, arm, calibration):
                             else:
                                 ws_unreconstructable = True
                                 carried_ws_state = None
+                        eff_next_ws = carried_ws_state if (ws_diverged and carried_ws_state is not None) else next_step_ws
+                        next_act = _active_item(eff_next_ws)
+                        if prev_act is not None or next_act is not None:
+                            reviewed_without_active = False
+                        if isinstance(eff_next_ws, dict) and eff_next_ws.get('active_unchanged_cuts', 0) == 0:
+                            reviewed_active = None
+                        if next_act is None:
+                            reviewed_active_span = None
+                        elif prev_act is None or next_act.get('id') != prev_act.get('id'):
+                            reviewed_active_span = (
+                                next_act['id'], (next_act.get('progress') or {}).get('cuts', 0),
+                            ) if isinstance(next_act.get('id'), str) else None
                 if not ws_diverged:
                     carried_ws_state = None
                 elif is_only_recorded_cut:
