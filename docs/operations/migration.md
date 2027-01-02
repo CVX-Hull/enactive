@@ -96,10 +96,13 @@ the head under the shared preparation lock; see the
 Both ordinary Resume and [aborted successor recovery](campaign-run.md#recovering-an-aborted-successor)
 require the current non-genesis checkpoint's verified snapshot. Its digest covers
 directory and file rows. Live paths reject `lineage-head/4` and older heads.
-Aborted recovery requires current native shutdown diagnostics. Live curator runner readiness,
-standalone curator session admission, and aborted recovery validate `.editorial/history.json`
-(`curator-editorial-history/1`) before any model call or publication and refuse unversioned or
-missing editorial history rather than migrating it in place. Preserve retired heads, editorial
-generations, and diagnostics with their sealed evidence.
+Aborted recovery requires current native shutdown diagnostics. Live curator repository
+startup (`ensure`), runner readiness, standalone curator session admission, gate history
+validation, and aborted recovery all require software-owned `trace-sessions` attribution
+on every non-restore `v1+` publication and validate `.editorial/history.json`
+(`curator-editorial-history/1`) before any model call or publication, refusing unattributed
+repositories or legacy/unversioned editorial generations rather than migrating them in place.
+Preserve retired heads, unattributed repositories, editorial generations, and diagnostics
+with their sealed evidence.
 
 [Operations index](../runbook.md).

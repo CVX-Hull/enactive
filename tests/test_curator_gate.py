@@ -473,7 +473,8 @@ def test_restore_cli_accepts_only_version_selection(tmp_path):
     baseline = repo.snapshot('v0')
     # The subprocess uses the checkout's schemas. Use a coverage-only revision so this
     # CLI test is independent of the migrated fact schema supplied by the pytest fixture.
-    assert repo.commit_snapshot(baseline | {'coverage.json': json.dumps(COVERAGE).encode()}, 'Seed coverage') == 'v1'
+    assert repo.commit_snapshot(baseline | {'coverage.json': json.dumps(COVERAGE).encode()},
+                                'Seed coverage\n\ntrace-sessions: []') == 'v1'
     result = subprocess.run([sys.executable, '-m', 'harness.curator.gate', 'restore', str(repo.path.parent),
                              '--game', repo.game, '--expected-base', 'v1', '--target', 'v0'],
                             capture_output=True, text=True, check=True)
@@ -638,7 +639,7 @@ def test_restoring_a_tag_preserves_its_record_ages_and_exact_bytes(tmp_path):
     repo = seeded(tmp_path)
     odd_bytes = {name: b' \n' + data + b'\n ' for name, data in repo.snapshot('v1').items()
                  if name in ('facts.jsonl', 'provenance.json', 'coverage.json')}
-    assert repo.commit(odd_bytes, 'different JSON whitespace') == 'v2'
+    assert repo.commit(odd_bytes, 'different JSON whitespace\n\ntrace-sessions: []') == 'v2'
     original = repo.snapshot('v2')
     _history(repo)
     newer = run(repo, submission(tmp_path, [dict(op='add_fact', fact=fact('f2'))],
@@ -1219,9 +1220,10 @@ def test_session_preparation_refuses_invalid_grooming_inputs_before_starting_a_h
 
     repo = make_repo(tmp_path) if problem == 'no-admission' else seeded(tmp_path)
     if problem == 'old-record':
-        repo.commit({'facts.jsonl': (json.dumps(fact(schema='curator-fact/5'))+'\n').encode()}, 'old record')
+        repo.commit({'facts.jsonl': (json.dumps(fact(schema='curator-fact/5'))+'\n').encode()},
+                    'old record\n\ntrace-sessions: []')
     elif problem == 'old-layout-file':
-        repo.commit({'ontology/types.json': b'[]'}, 'obsolete layout file')
+        repo.commit({'ontology/types.json': b'[]'}, 'obsolete layout file\n\ntrace-sessions: []')
     if problem == 'old-layout':
         repo.commit({'knowledge.json': json.dumps(dict(schema='curator-knowledge/2', game='cdda')).encode()}, 'old layout')
     trace = make_long_session(tmp_path/'evidence', name='other' if problem == 'wrong-trace' else 's1')

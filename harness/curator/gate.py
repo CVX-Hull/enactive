@@ -312,6 +312,10 @@ def _history(repo: Repository) -> tuple[Mapping[str, dict[str, bytes]], set[str]
                             origins.setdefault(identity, claimed)
                         if origins.get(identity) != claimed:
                             raise ValueError('invalid record origin')
+                    if version != 'v0':
+                        msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{version}')
+                        if tagged_restore(msg)[0] is None and _tagged_trace_sessions(msg) is None:
+                            raise ValueError('publication lacks required trace-sessions attribution')
                 except (ValueError, KeyError, TypeError, RecursionError) as error:
                     raise KnowledgeError(f'incompatible history at {version}: {error}') from error
                 identities.update(check.owner(record) for record in rows)

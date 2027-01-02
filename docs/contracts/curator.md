@@ -425,8 +425,10 @@ unpublished work in the tree. A publication writes `facts.jsonl`, `provenance.js
 `session`, `submission`, and `trace-sessions` (JSON array of attributed gameplay session
 IDs) trailers. Git publication syncs the commit objects and tag ref before returning.
 Aborted-session recovery restores (`restore_aborted_session`) additionally record a
-`recovery-claim` trailer binding the lineage claim ID and refuse non-restore publications
-after the recovery lower bound that lack `trace-sessions` attribution. If a failure leaves
+`recovery-claim` trailer binding the lineage claim ID. Repository startup (`ensure`),
+runner readiness, standalone session admission, gate history validation, and recovery all
+require `trace-sessions` attribution on every non-restore `v1+` publication and refuse
+unattributed repositories upfront. If a failure leaves
 it unclear whether the tag exists, the result is `unknown`; resolve it against tagged
 history before retrying.
 

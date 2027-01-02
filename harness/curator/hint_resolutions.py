@@ -177,25 +177,28 @@ def _baseline_history_rows(state: Path) -> list[dict]:
 
 
 def capture_editorial_baseline(state: Path, trace_sessions: Sequence[str]) -> None:
-    """Capture a pre-session editorial baseline once per gameplay session before publishing."""
+    """Capture or refresh a pre-session editorial baseline until `tsid` publishes its first commit."""
     sessions = sorted(set(trace_sessions))
     if len(sessions) != 1:
         return
+    rows = _baseline_history_rows(state)
+    tsid = sessions[0]
+    if any(r.get('action') == 'commit' and tsid in (r.get('trace_sessions') or ()) for r in rows):
+        return
     baselines = state / BASELINES
     baselines.mkdir(parents=True, exist_ok=True)
-    tsid = sessions[0]
     baseline_path = baselines / f'{tsid}.json'
-    if not baseline_path.exists():
-        generation = state / EDITORIAL
-        if generation.exists():
-            snapshot = dict(
-                present=True,
-                ledger=read_history(state).decode('utf-8'),
-                queue=(generation / QUEUE).read_text(encoding='utf-8'),
-            )
-        else:
-            snapshot = dict(present=False, ledger='', queue='')
-        atomic_write(baseline_path, canonical(snapshot, sort_keys=True) + '\n')
+    generation = state / EDITORIAL
+    if generation.exists():
+        snapshot = dict(
+            present=True,
+            ledger=read_history(state).decode('utf-8'),
+            queue=(generation / QUEUE).read_text(encoding='utf-8'),
+            history_len=len(rows),
+        )
+    else:
+        snapshot = dict(present=False, ledger='', queue='', history_len=len(rows))
+    atomic_write(baseline_path, canonical(snapshot, sort_keys=True) + '\n')
 
 
 def editorial_history_bytes(state: Path, *, commit_sessions: Sequence[str] = (),
@@ -291,8 +294,11 @@ def plan_aborted_editorial_rollback(state: Path, session_id: str, rolled_back_ve
         if not baseline_path.is_file():
             raise ValueError(f'missing editorial baseline for aborted session {session_id}')
         baseline = strict_loads(baseline_path.read_bytes())
-        if not isinstance(baseline, dict) or set(baseline) != {'present', 'ledger', 'queue'}:
-            raise ValueError(f'invalid editorial baseline for aborted session {session_id}')
+        if (not isinstance(baseline, dict)
+                or set(baseline) != {'present', 'ledger', 'queue', 'history_len'}
+                or type(baseline['history_len']) is not int
+                or baseline['history_len'] != first_commit):
+            raise ValueError(f'invalid or mismatched editorial baseline for aborted session {session_id}')
         return 'restore', baseline
     if _editorial_references_aborted(state, session_id, rolled_back_versions):
         raise ValueError(f'editorial state references aborted session {session_id} without a recoverable baseline')

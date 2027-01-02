@@ -292,6 +292,7 @@ class Repository:
         if 'v0' in self._tags():
             version = self.published()
             self.snapshot(version)
+            self._verify_trace_attribution(version)
             return version
         self.path.mkdir(parents=True, exist_ok=True)
         if not (self.path / '.git').exists():
@@ -310,6 +311,21 @@ class Repository:
         }
         self._publish(files, f'Initialize {self.game} knowledge repository', 'v0')
         return self.published()
+
+    def _verify_trace_attribution(self, latest: str) -> None:
+        """Require software-owned trace-sessions attribution on every non-restore v1+ publication."""
+        for num in range(1, _number(latest) + 1):
+            ver = f'v{num}'
+            msg = _git(self.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}').decode('utf-8', 'replace')
+            lines = msg.splitlines()
+            if any(line.startswith('restored-from: ') for line in lines) and any(line.startswith('restore: ') for line in lines):
+                continue
+            trailer = next((line.removeprefix('trace-sessions: ') for line in lines if line.startswith('trace-sessions: ')), None)
+            if trailer is None:
+                raise KnowledgeError(f'{ver}: publication lacks required trace-sessions attribution')
+            value = strict_loads(trailer, KnowledgeError)
+            if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+                raise KnowledgeError(f'{ver}: tagged trace-sessions metadata is invalid')
 
     def published(self) -> str:
         tags = self._tags()

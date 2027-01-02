@@ -22,7 +22,7 @@ if __package__ in (None, ''):
 from harness.evaluation.registry import BINDINGS, DEFAULT_BINDING
 from harness.contracts import COVERAGE_REFUSAL_REASONS, coverage_delivery_key, wall_seconds  # noqa: E402
 from harness.curator import hint_resolutions, hygiene as curator_hygiene  # noqa: E402
-from harness.curator.gate import journal  # noqa: E402
+from harness.curator.gate import journal, published_history  # noqa: E402
 from harness.curator.knowledge import KnowledgeError, Repository  # noqa: E402
 from harness.curator.runner import (  # noqa: E402
     COVERAGE_DELIVERY_FILE,
@@ -597,6 +597,7 @@ def main(argv: list[str] | None = None) -> int:
             journal(repo)
             hint_resolutions.validate_editorial_generation(repo.state)
             repo.ensure()
+            published_history(repo)
             directory.mkdir(mode=0o700, exist_ok=True)
             reader = LiveReader(run, directory, config['settings'])
             sessions = Sessions(directory, config, repo, os.environ['ENACTIVE_CURATOR_BROKER_URL'],

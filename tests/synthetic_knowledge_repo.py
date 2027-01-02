@@ -629,7 +629,10 @@ class SyntheticKnowledgeBuilder:
                 'citations': sorted(cites),
             }
         self.history[version] = copy.deepcopy(self.records), copy.deepcopy(self.provenance), coverage
-        self._write_tag(version, message=message or f'Publish {version}', coverage=coverage)
+        msg = message or f'Publish {version}'
+        if 'trace-sessions: ' not in msg and 'restore: ' not in msg:
+            msg = f'{msg}\n\ntrace-sessions: {json.dumps(sorted(self.provenance["sessions"]))}'
+        self._write_tag(version, message=msg, coverage=coverage)
         return version
 
     def _write_tag(self, tag: str, *, message: str, coverage: dict[str, Any] | None) -> None:

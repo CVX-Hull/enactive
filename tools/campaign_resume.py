@@ -40,6 +40,8 @@ ACTOR_INDEX = 'actors.jsonl'
 #: The closed `campaign-receipt/11` record the custodian writes.
 RECEIPT_FIELDS = frozenset({'schema', 'session', 'manifest_sha256', 'started_at', 'ended_at', 'outcome', 'custody',
                             'pause', 'driver_ref', 'store_seal', 'save_evidence_ref', 'spend'})
+#: The closed outcome set a custodian `campaign-receipt/11` can report.
+CUSTODIAN_RECEIPT_OUTCOMES = frozenset({'completed', 'orderly_stop', 'incomplete', 'interrupted'})
 #: The closed `player-driver/12` summary.
 DRIVER_FIELDS = frozenset({'schema', 'session', 'outcome', 'finish_up', 'actor_count', 'last_actor',
                            'actor_index_sha256', 'board_tip', 'operation_tail', 'settled_through',

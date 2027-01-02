@@ -933,7 +933,7 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     'crash-before-curator-done-then-clean-publish', 'crash-after-git-tag-before-editorial-rollback-then-clean-publish',
     'curator-lock-held-through-claim-clear',
     'missing-repo-null-delivered', 'missing-trace-sessions-trailer', 'missing-editorial-history',
-    'unpublished-foreign-editorial-does-not-block',
+    'orphan-baseline-refreshed-after-foreign-commit', 'unpublished-foreign-editorial-does-not-block',
     'retry-after-own-restore', 'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
@@ -1400,13 +1400,76 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         return
     if mode == 'missing-trace-sessions-trailer':
-        # A non-restore publication after target without trace-sessions attribution must fail closed.
+        # A non-restore v1+ publication without trace-sessions attribution must fail closed
+        # upfront on ensure(), published_history(), and recovery (S-MIGRATION).
         files = repo.snapshots()['v1']
         repo.commit(dict(files), 'Legacy publication without trailer')
         assert repo.published() == 'v3'
-        # Create a fresh claim whose target is v2 so v3 is inspected as an unattributed publication.
+        with pytest.raises(ValueError, match='lacks required trace-sessions attribution'):
+            repo.ensure()
+        with pytest.raises(ValueError, match='lacks required trace-sessions attribution'):
+            gate.published_history(repo)
         with pytest.raises(ValueError, match='lacks required trace-sessions attribution'):
             gate.restore_aborted_session(repo, target='v2', session_id=aborted_session, claim_id=binding['claim_id'])
+        return
+    if mode == 'orphan-baseline-refreshed-after-foreign-commit':
+        # Session A writes an orphan baseline and crashes before publishing; session B commits
+        # editorial state; session A retries and publishes. Recovery must preserve B's commit!
+        from harness.curator import containers, hint_resolutions, session as curator_session
+        b_session = 'bb' * 16
+        b_hint = dict(
+            hint_id='6' * 32, kind='question', about=['shelter'], text='Question from clean session B?',
+            source_ids=[f'{b_session}-1'],
+        )
+        a_hint = dict(
+            hint_id='7' * 32, kind='question', about=['shelter'], text='Question from aborted session A?',
+            source_ids=[f'{aborted_session}-1'],
+        )
+        q0 = hint_resolutions.read_queue(repo.state)
+        r_a0, f_a0 = hint_resolutions.resolve(
+            repo, 's02', (a_hint,), [], {}, [], worlds={'7' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q0,
+        )
+        q_a0, _ = hint_resolutions.advance(
+            q0, 's02', 'admission', (a_hint,), {'7' * 32: 'w'}, {}, r_a0, f_a0,
+            {f'{aborted_session}-1'}, active_world='w',
+        )
+        orig_pub = containers.publish_generation
+        def fail_publish(staged, current):
+            raise OSError('simulated pre-swap crash for session A')
+        containers.publish_generation = fail_publish
+        try:
+            with pytest.raises(OSError, match='simulated pre-swap crash for session A'):
+                curator_session._commit_editorial(repo.state, r_a0, q_a0, trace_sessions=(aborted_session,))
+        finally:
+            containers.publish_generation = orig_pub
+        # Now clean session B commits its editorial state before A retries.
+        r_b, f_b = hint_resolutions.resolve(
+            repo, 's01b', (b_hint,), [], {}, [], worlds={'6' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q0,
+        )
+        q_b, _ = hint_resolutions.advance(
+            q0, 's01b', 'admission', (b_hint,), {'6' * 32: 'w'}, {}, r_b, f_b,
+            {f'{b_session}-1'}, active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, r_b, q_b, trace_sessions=(b_session,))
+        # Session A retries and publishes after B.
+        prior_after_b = hint_resolutions.latest_resolutions(repo.state)
+        r_a, f_a = hint_resolutions.resolve(
+            repo, 's02', (a_hint,), [], prior_after_b, [], worlds={'7' * 32: 'w'}, active_world='w',
+            session_kind='admission', queue=q_b,
+        )
+        q_ba, _ = hint_resolutions.advance(
+            q_b, 's02', 'admission', (a_hint,), {'7' * 32: 'w'}, prior_after_b, r_a, f_a,
+            {f'{aborted_session}-1'}, active_world='w',
+        )
+        curator_session._commit_editorial(repo.state, r_a, q_ba, trace_sessions=(aborted_session,))
+        assert {row['hint_id'] for row in hint_resolutions.read_queue(repo.state)['open']} == {'6' * 32, '7' * 32}
+        result = resume.recover_aborted_cli(run, 'Roll back A while preserving B', root=tmp_path)
+        assert result['action'] == 'recovered_aborted'
+        assert [row['hint_id'] for row in hint_resolutions.read_queue(repo.state)['open']] == ['6' * 32]
+        assert '6' * 32 in hint_resolutions.latest_resolutions(repo.state)
+        assert '7' * 32 not in hint_resolutions.latest_resolutions(repo.state)
         return
     if mode == 'missing-editorial-history':
         # A populated .editorial/ generation missing history.json must fail closed (S-MIGRATION).
@@ -1721,3 +1784,15 @@ def test_recover_aborted_rejects_incomplete_receipt(tmp_path, aborted_successor)
     put(run / 'watch-terminal.json', term)
     with pytest.raises(ValueError, match='Recovery requires a bound non-Pause receipt'):
         resume.recover_aborted_cli(run, 'Incomplete receipt must fail closed', root=tmp_path)
+
+
+def test_recover_aborted_rejects_bogus_receipt_outcome(tmp_path, aborted_successor):
+    lineage, parent_run, run, userdir = aborted_successor
+    receipt = json.loads((run / 'receipt.json').read_text())
+    receipt['outcome'] = 'bogus'
+    put(run / 'receipt.json', receipt)
+    term = json.loads((run / 'watch-terminal.json').read_text())
+    term['receipt_sha256'] = file_sha256(run / 'receipt.json')
+    put(run / 'watch-terminal.json', term)
+    with pytest.raises(ValueError, match='Recovery requires a bound non-Pause receipt'):
+        resume.recover_aborted_cli(run, 'Bogus receipt outcome must fail closed', root=tmp_path)
