@@ -3034,6 +3034,20 @@
       },
       "visibility": "private"
     },
+    "m20-willowdale-av-review-1749": {
+      "availability": "present",
+      "bytes": 133084240,
+      "cited_by": [
+        "docs/acceptance/2027-01-01-willowdale-av-review-1749.md"
+      ],
+      "files": 210,
+      "manifest_sha256": "f317e808baad298aa721545c8c0080540a7ac9a1c5225dcf202e2d916c7369de",
+      "note": "Day One. Timed local audiovisual trials, hosted film review with failures and calibration, camera comparisons. See episode/README.md. No weights.",
+      "sources": {
+        "episode": ".runtime/evaluations/willowdale-av-review-1749"
+      },
+      "visibility": "private"
+    },
     "m20-willowdale-continuity-1749": {
       "availability": "present",
       "bytes": 1504420155,
