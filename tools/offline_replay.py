@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared broker-backed offline replay serializer and runner (`offline-replay-manifest/1`).
+"""Shared broker-backed offline replay serializer and runner (`offline-replay-manifest/2`).
 
 Supports two replay modes on one core runner with zero game launches and zero raw
 credential exposure:
@@ -13,7 +13,8 @@ credential exposure:
     using `tools/eviction_prefix_replay.py:marker` and
     `tools/player_host/image_wire.py:lossless_webp`, incremental SSE streaming
     TTFT timing, balanced `cold`/`warm` scheduling, offline-only `jsonschema`
-    tool-call validation, and per-arm summary metrics.
+    tool-call validation, and per-arm summary metrics. With `shared_session`
+    enabled, unprimed continuation moments share provider affinity within each cap.
 
 Both modes run in `dry-run` (`$0` loopback stand-in upstream with real local
 `spend-authorization/4` hold accounting and zero credential reads) and `run`
@@ -85,7 +86,7 @@ from tools.spend_broker import (  # noqa: E402
     validate_broker_url,
 )
 
-MANIFEST_SCHEMA = 'offline-replay-manifest/1'
+MANIFEST_SCHEMA = 'offline-replay-manifest/2'
 BLIND_PACKET_SCHEMA = 'offline-replay-blind-packet/1'
 BLIND_KEY_SCHEMA = 'offline-replay-blind-key/1'
 RESULTS_SCHEMA = 'offline-replay-results/1'
@@ -131,6 +132,7 @@ _TOP_LEVEL_KEYS = frozenset({
     'max_payload_bytes',
     'schedule',
     'cache_groups',
+    'shared_session',
     'require_tool_call',
 })
 _ALLOWED_REQUEST_DEFAULTS = frozenset({
@@ -484,7 +486,7 @@ def load_manifest(
     seed_override: int | None = None,
     allowed_roots: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
-    """Load, strictly decode, and verify all SHA-256 freezes in an `offline-replay-manifest/1` file."""
+    """Load, strictly decode, and verify all SHA-256 freezes in an `offline-replay-manifest/2` file."""
     path = Path(manifest_path).resolve()
     manifest_dir = path.parent
     manifest_bytes, manifest_sha256 = _read_verified_bytes(path, None, 'manifest')
@@ -533,6 +535,8 @@ def load_manifest(
     if mode == 'memory-pair':
         if caps_override is not None:
             raise ReplayError('--caps is only valid in image-cap mode')
+        if 'shared_session' in raw:
+            raise ReplayError('shared_session is only valid in image-cap mode')
         if not isinstance(seed, int) or isinstance(seed, bool):
             raise ReplayError('memory-pair mode requires an integer seed')
         declared_arms = raw.get('arms')
@@ -674,6 +678,9 @@ def load_manifest(
         }
 
     # image-cap mode
+    if 'shared_session' not in raw or not isinstance(raw['shared_session'], bool):
+        raise ReplayError('shared_session must be a boolean')
+    shared_session = raw['shared_session']
     caps = caps_override if caps_override is not None else raw.get('max_context_images')
     if (not isinstance(caps, list) or not caps
             or not all(isinstance(c, int) and not isinstance(c, bool) and c > 0 for c in caps)
@@ -758,6 +765,7 @@ def load_manifest(
         'allow_identical_arms': allow_identical_arms,
         'schedule': schedule,
         'cache_groups': cache_groups,
+        'shared_session': shared_session,
         'wire_codec': wire_codec,
         'moments': parsed_moments,
         'require_tool_call': bool(raw.get('require_tool_call', True)),
@@ -2108,7 +2116,13 @@ def _build_blind_artifacts(
     return blind_packet, serialized, blind_key
 
 
-def _emit_image_entry(moment: dict[str, Any], cap: int, group: str, *, is_primer: bool) -> dict[str, Any]:
+def _emit_image_entry(moment: dict[str, Any], cap: int, group: str, *, is_primer: bool,
+                      shared_session: bool = False) -> dict[str, Any]:
+    if shared_session and group != 'warm':
+        session_group = f'cold-shared-{cap}'
+    else:
+        prefix = 'cold' if group == 'cold' else 'warm'
+        session_group = f'{prefix}-{moment["id"]}-{cap}'
     return {
         'moment_id': moment['id'],
         'arm': f'cap-{cap}',
@@ -2120,7 +2134,7 @@ def _emit_image_entry(moment: dict[str, Any], cap: int, group: str, *, is_primer
         'cap': cap,
         'cache_group': group,
         'is_primer': is_primer,
-        'session_group': f'cold-{moment["id"]}-{cap}' if group == 'cold' else f'warm-{moment["id"]}-{cap}',
+        'session_group': session_group,
     }
 
 
@@ -2149,13 +2163,14 @@ def _plan_dispatches(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
     caps = list(manifest['caps'])
     groups = list(manifest['cache_groups'])
+    shared_session = manifest['shared_session']
     if manifest['schedule'] == 'cap_major':
         for cap in caps:
             for moment in manifest['moments']:
                 for group in groups:
                     if group == 'warm':
                         plan.append(_emit_image_entry(moment, cap, 'warm', is_primer=True))
-                    plan.append(_emit_image_entry(moment, cap, group, is_primer=False))
+                    plan.append(_emit_image_entry(moment, cap, group, is_primer=False, shared_session=shared_session))
         return plan
 
     # Balanced interleaved schedule: rotate cap order across moments AND alternate
@@ -2172,7 +2187,7 @@ def _plan_dispatches(manifest: dict[str, Any]) -> list[dict[str, Any]]:
             for group in group_order:
                 if group == 'warm':
                     plan.append(_emit_image_entry(moment, cap, 'warm', is_primer=True))
-                plan.append(_emit_image_entry(moment, cap, group, is_primer=False))
+                plan.append(_emit_image_entry(moment, cap, group, is_primer=False, shared_session=shared_session))
     return plan
 
 
@@ -2454,7 +2469,7 @@ def run_replay(
     provider_override: tuple[Provider, Price] | None = None,
     credential_loader: Callable[[str], str] = require_credential,
 ) -> dict[str, Any]:
-    """Execute a frozen `offline-replay-manifest/1` replay through a loopback spend broker."""
+    """Execute a frozen `offline-replay-manifest/2` replay through a loopback spend broker."""
     if auth_id is not None and (caps_override is not None or seed_override is not None):
         raise ReplayError('override flags (--caps, --seed) cannot be combined with --auth-id')
     if not dry_run and auth_id is None and ceiling_usd is None:
