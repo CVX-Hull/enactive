@@ -446,16 +446,26 @@ class Lineage:
         with self.locked():
             head, _ = self.read()
             claim = _claim_in(head, 'active')
-            terminal, _ = verify_watch_terminal_on_disk(run_dir, **_binding(claim), fsync_dir=True)
+            terminal, receipt = verify_watch_terminal_on_disk(run_dir, **_binding(claim), fsync_dir=True)
             if terminal['outcome'] not in ADVANCE_ELIGIBLE_OUTCOMES:
                 raise ValueError(f'Cannot advance from {terminal["outcome"]} terminal')
+            if receipt is None:
+                raise ValueError('Cannot advance without a verified closeout receipt')
+            save_ref = receipt.get('save_evidence_ref')
+            if not isinstance(save_ref, dict) or save_ref.get('sha256') != save_manifest_sha256:
+                raise ValueError('Checkpoint save digest disagrees with bound receipt')
+            boundary._verify_save_manifest(run_dir, receipt)
+            snapshots = self.path / 'save-snapshots'
+            snapshot_dir = snapshots / save_manifest_sha256
+            if not boundary._present(snapshot_dir) or not stat.S_ISDIR(snapshot_dir.lstat().st_mode):
+                raise ValueError('Replacement save snapshot is missing or is not a real directory')
+            boundary.verify_userdir_digest(snapshot_dir, save_manifest_sha256)
             checkpoint = dict(
                 session=claim['session'], parent_checkpoint_sha256=head['checkpoint_sha256'],
                 closeout_sha256=closeout_sha256, save_manifest_sha256=save_manifest_sha256, board_tip=board_tip,
             )
             advanced = self._write_head(dict(head, checkpoint=checkpoint, checkpoint_sha256=_sha256(checkpoint), claim=None))
             parent = head['checkpoint']
-            snapshots = self.path / 'save-snapshots'
             if parent is not None and parent['save_manifest_sha256'] != save_manifest_sha256:
                 try:
                     if snapshots == snapshots.resolve():
@@ -666,6 +676,7 @@ class Lineage:
         if (not is_hex64(aborted_sha) or not isinstance(save_ref, dict)
                 or save_ref.get('sha256') != aborted_sha):
             raise ValueError('Recovery requires a bound aborted userdir digest')
+        boundary._verify_save_manifest(run_dir, receipt)
         return aborted_sha
 
     @staticmethod

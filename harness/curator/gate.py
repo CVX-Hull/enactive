@@ -481,16 +481,12 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                 if not fid.startswith(session_prefix) and prev_frames.get(fid) != meta:
                     raise KnowledgeError(f'{ver}: contains frame from another session {fid}')
             for row in parse_records(snapshots[ver]['facts.jsonl']):
-                if row.get('published_in') == ver:
-                    row_lineages = row.get('lineages') or []
-                    if lineage is not None and any(lin != lineage for lin in row_lineages):
-                        raise KnowledgeError(f'{ver}: contains record for another lineage')
-                    if row.get('record') == 'fact':
-                        for citation in row.get('citations') or ():
-                            if not isinstance(citation, str):
-                                raise KnowledgeError(f'{ver}: fact cites non-string frame')
-                            if not citation.startswith(session_prefix) and citation not in prev_frames:
-                                raise KnowledgeError(f'{ver}: fact cites frame outside aborted session')
+                if row.get('published_in') == ver and row.get('record') == 'fact':
+                    for citation in row.get('citations') or ():
+                        if not isinstance(citation, str):
+                            raise KnowledgeError(f'{ver}: fact cites non-string frame')
+                        if not citation.startswith(session_prefix) and citation not in prev_frames:
+                            raise KnowledgeError(f'{ver}: fact cites frame outside aborted session')
         if target_files == current_files:
             return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
                         base_version=current, restored_from=target, version=current,

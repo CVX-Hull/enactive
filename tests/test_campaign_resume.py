@@ -637,7 +637,8 @@ def aborted_successor(tmp_path, launched):
                                    viewer_port=None, source_commit='f' * 40)
     (run / 'actors/actor-1').mkdir(parents=True)
     (userdir / 'save/parent').write_bytes(b'mutated after failed input')
-    aborted_sha = resume.userdir_digest(userdir)
+    (run / 'save-manifest.jsonl').write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
+    aborted_sha = file_sha256(run / 'save-manifest.jsonl')
     put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=session, manifest_sha256=digest, pause=False,
                                   save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_sha),
                                   custody=dict(native_absence_verified=True, input_authority_revoked=True,
@@ -921,9 +922,9 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
 
 
 @pytest.mark.parametrize('mode', [
-    'clean', 'userdir-drift', 'preexisting-archive', 'operator-restore', 'operator-restore-same-bytes',
-    'missing-repo', 'hygiene-retag', 'restated-supersession', 'retry-after-own-restore',
-    'two-successive-recoveries',
+    'clean', 'userdir-drift', 'missing-save-manifest', 'preexisting-archive', 'operator-restore',
+    'operator-restore-same-bytes', 'missing-repo', 'hygiene-retag', 'restated-supersession',
+    'cross-lineage-world-article', 'retry-after-own-restore', 'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
     import shutil
@@ -1012,7 +1013,8 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
                                    manifest_sha256=digest, viewer_port=None, source_commit='f' * 40)
     (run / 'actors/actor-1').mkdir(parents=True)
     (userdir / 'save/parent').write_bytes(b'aborted-autosave')
-    aborted_sha = resume.userdir_digest(userdir)
+    (run / 'save-manifest.jsonl').write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
+    aborted_sha = file_sha256(run / 'save-manifest.jsonl')
     # Aborted admission publishes a world-scoped fact at v2.
     assert publish('v1', 's02', 'aborted-fact', 'Abandoned world fact', aborted_session, 's02', 2, 's01') == 'v2'
     assert [r['id'] for r in repo.records('v2')] == ['parent-fact', 'aborted-fact']
@@ -1046,6 +1048,13 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         # Refused recovery must not mutate the curator repository.
         assert repo.published() == 'v2'
+        return
+    if mode == 'missing-save-manifest':
+        (run / 'save-manifest.jsonl').unlink()
+        with pytest.raises(ValueError, match='Bound save manifest is missing'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert repo.published() == 'v2'
+        assert not (lineage.path / 'recoveries' / f'{binding["claim_id"]}.json').exists()
         return
     if mode == 'preexisting-archive':
         # A pre-existing archive without a matching durable recovery intent must be rejected
@@ -1098,6 +1107,68 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         assert result['action'] == 'recovered_aborted'
         assert repo.published() == 'v4'
         assert [r['id'] for r in repo.records('v4')] == ['parent-fact']
+        return
+    if mode == 'cross-lineage-world-article':
+        # A world-scoped article published exclusively by the aborted session can cite facts from
+        # another lineage in the same world; recovery must still roll it back cleanly.
+        aborted_frame = f'{aborted_session}-1'
+        other_lineage_session = 'cc' * 16
+        other_frame = f'{other_lineage_session}-1'
+        sub_other = tmp_path / 'submissions' / 'other-lineage-fact'
+        sub_other.mkdir(parents=True)
+        (sub_other / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version='v0', summary='Other lineage world fact',
+            changes=[dict(op='add_fact', fact=dict(
+                schema='curator-fact/8', record='fact', id='other-lineage-fact', statement_kind='observation',
+                text='Fact from sibling lineage in same world', scope={}, tags=['world'], links=[],
+                citations=[other_frame], subject='shelter',
+            ))],
+        )), encoding='utf-8')
+        # Set up a mini repo where v1 has sibling lineage fact, v2 has aborted session's world article citing both.
+        repo2 = Repository(tmp_path / 'k2', 'cdda')
+        assert repo2.ensure() == 'v0'
+        v1 = gate.gate(
+            repo2, sub_other, session_id='other-lin',
+            window_frames={other_frame: dict(session='o01', actor='actor-1', step=1, order=[1, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='o01', actor='actor-1', last_step=1),
+            session_kind='admission',
+            session_labels={other_lineage_session: dict(
+                name='o01', world='w', lineage='l-other', parent=None, session_ordinal=1, context={},
+            )},
+        )
+        assert v1['status'] == 'published' and v1['version'] == 'v1', v1
+        sub_art = tmp_path / 'submissions' / 'cross-lin-article'
+        sub_art.mkdir(parents=True)
+        (sub_art / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version='v1', summary='World article citing sibling lineage',
+            changes=[
+                dict(op='add_fact', fact=dict(
+                    schema='curator-fact/8', record='fact', id='aborted-world-fact', statement_kind='observation',
+                    text='Aborted world observation', scope={}, tags=['world'], links=[],
+                    citations=[aborted_frame], subject='shelter',
+                )),
+                dict(op='add_article', article=dict(
+                    schema='curator-fact/8', record='article', slug='world-notes', title='World Notes',
+                    lead='Combined world summary.', scope={}, tags=['world'], links=[],
+                    body=[dict(text='Both lineages observed shelter.', facts=['other-lineage-fact', 'aborted-world-fact'])],
+                )),
+            ],
+        )), encoding='utf-8')
+        v2 = gate.gate(
+            repo2, sub_art, session_id='s02-art',
+            window_frames={aborted_frame: dict(session='s02', actor='actor-1', step=1, order=[2, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='s02', actor='actor-1', last_step=1),
+            session_kind='admission',
+            session_labels={aborted_session: dict(
+                name='s02', world='w', lineage='l', parent=None, session_ordinal=2, context={},
+            )},
+        )
+        assert v2['status'] == 'published' and v2['version'] == 'v2', v2
+        verdict = gate.restore_aborted_session(
+            repo2, target='v1', session_id=aborted_session, lineage='l', claim_id=binding['claim_id'],
+        )
+        assert verdict['status'] == 'published' and verdict['version'] == 'v3'
+        assert [r['id'] for r in repo2.records('v3')] == ['other-lineage-fact']
         return
     if mode == 'retry-after-own-restore':
         # Simulate an interrupted recovery whose own claim-bound restore already published v3, then retry succeeds.
@@ -1170,7 +1241,8 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
                                        manifest_sha256=digest_b, viewer_port=None, source_commit='f' * 40)
         (run_b / 'actors/actor-1').mkdir(parents=True)
         (userdir / 'save/parent').write_bytes(b'aborted-b-autosave')
-        aborted_b_sha = resume.userdir_digest(userdir)
+        (run_b / 'save-manifest.jsonl').write_bytes(b''.join(row for _, row in resume.userdir_manifest(userdir)))
+        aborted_b_sha = file_sha256(run_b / 'save-manifest.jsonl')
         assert publish('v3', 's03', 'aborted-b-fact', 'Second abandoned fact', aborted_b, 's03', 3, 's01') == 'v4'
         # Confirm _merge_sessions reintroduced admission A's reserved session into v4 provenance.
         assert aborted_session in repo.provenance('v4')['sessions']
