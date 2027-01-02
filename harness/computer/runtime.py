@@ -343,12 +343,18 @@ class ComputerRuntime:
             except BaseException as exc:
                 expired = isinstance(exc, OperationExpired)
                 reason = str(exc) if expired else f'{type(exc).__name__}: {str(exc)[:500]}'
-                self.stop(reason if expired else 'Operation failed; original intent/receipts remain collectible')
                 if not observing:
                     delivery.update(remaining='unresolved' if in_native else 'not_attempted', reason=reason)
                     result['observation'] = dict(status='skipped', reason='Delivery ended before observation')
                 else:
                     result['observation'] = dict(status='unresolved' if in_native else 'skipped', reason=reason)
+                status_now, _ = operation_outcome(kind, delivery, result['observation'])
+                incomplete = status_now in ('partial', 'unknown')
+                self.stop(
+                    reason if expired else 'Operation failed; original intent/receipts remain collectible',
+                    automatic=incomplete,
+                    cause='operation_incomplete' if incomplete else 'other',
+                )
                 if not isinstance(exc, Exception):
                     raise
             finally:

@@ -2672,3 +2672,20 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     )), encoding='utf-8')
     with pytest.raises(live_runner.ConfigError, match='symbolic links'):
         live_runner.read_config(alias_cfg, alias_rt)
+
+    # 24. Operator restore() rejects a symlinked <game>.state directory before creating lock or
+    # modifying gate.jsonl in the linked target directory.
+    linked_state_target = tmp_path / 'linked-state-target'
+    linked_state_target.mkdir()
+    (linked_state_target / 'gate.jsonl').write_text('untouched\n', encoding='utf-8')
+    sym_state_root = tmp_path / 'sym-state-root'
+    sym_state_repo = Repository(sym_state_root, 'cdda')
+    sym_state_repo.ensure()
+    if sym_state_repo.state.exists():
+        import shutil
+        shutil.rmtree(sym_state_repo.state)
+    sym_state_repo.state.symlink_to(linked_state_target, target_is_directory=True)
+    with pytest.raises(KnowledgeError, match='symlink'):
+        curator_gate.restore(sym_state_repo, expected_base='v0', target='v0')
+    assert not (linked_state_target / 'lock').exists()
+    assert (linked_state_target / 'gate.jsonl').read_text(encoding='utf-8') == 'untouched\n'

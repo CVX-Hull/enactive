@@ -367,6 +367,14 @@ def _publication(candidate: check.Candidate, coverage: dict, session_kind: str) 
             'provenance.json': (json.dumps(provenance, indent=2) + '\n').encode()}
 
 
+def _verify_state_and_repo(repo: Repository) -> None:
+    repo._verify_repo_path()
+    for name in ('lock', 'gate.jsonl'):
+        candidate = repo.state / name
+        if candidate.is_symlink():
+            raise KnowledgeError(f'{candidate}: symlink inside curator state directory is not allowed')
+
+
 def gate(repo: Repository, submission_dir: Path, *, session_id: str,
          window_frames: dict[str, dict], coverage: dict, session_kind: str,
          session_labels: dict[str, dict] | None = None) -> dict:
@@ -375,6 +383,7 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
         raise KnowledgeError('unknown session kind')
     if session_labels is None:
         session_labels = getattr(window_frames, 'sessions', {})
+    _verify_state_and_repo(repo)
     repo.state.mkdir(parents=True, exist_ok=True)
     _recovered_journal(repo)
     submission_dir = Path(submission_dir)
@@ -472,12 +481,14 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
     """Restore an existing compatible snapshot while holding the session writer lock."""
     if not all(isinstance(v, str) and _VERSION.fullmatch(v) for v in (expected_base, target)):
         raise KnowledgeError('restore versions must be version tags')
+    _verify_state_and_repo(repo)
     repo.state.mkdir(parents=True, exist_ok=True)
     with (repo.state / 'lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise KnowledgeError('Another curator session holds this repository') from error
+        _verify_state_and_repo(repo)
         position = len(_recovered_journal(repo)) + 1
         result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
                       status='rejected', base_version=expected_base, restored_from=target, version=None,
@@ -544,12 +555,14 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
 @contextmanager
 def hold_repository_lock(repo: Repository) -> Iterator[None]:
     """Hold the repository's non-blocking exclusive writer lock for the duration of a recovery step."""
+    _verify_state_and_repo(repo)
     repo.state.mkdir(parents=True, exist_ok=True)
     with (repo.state / 'lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise KnowledgeError('Another curator session holds this repository') from error
+        _verify_state_and_repo(repo)
         yield
 
 
@@ -625,8 +638,10 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         raise KnowledgeError('restore session_id must be a 32-hex identifier')
     if claim_id is not None and (not isinstance(claim_id, str) or not claim_id.strip()):
         raise KnowledgeError('restore claim_id must be a non-empty string')
+    _verify_state_and_repo(repo)
     repo.state.mkdir(parents=True, exist_ok=True)
     with (nullcontext() if _locked else hold_repository_lock(repo)):
+        _verify_state_and_repo(repo)
         in_progress = read_recovery_in_progress(repo.state)
         if in_progress is not None and (
             in_progress.get('claim_id') != claim_id or in_progress.get('session_id') != session_id
