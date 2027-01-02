@@ -252,8 +252,17 @@ class Drafts:
                 raise UnsafeTree(f'cannot archive draft {draft_id!r}: archive already exists')
         else:
             write_generation(payload, target, self.staging)
-        shutil.rmtree(source)
+            sync_directory(self.archive)
+        # Move the active directory out of `drafts/` into staging atomically before recursive
+        # deletion so a mid-delete crash can never leave a half-deleted active draft in `drafts/`.
+        retired_parent = Path(mkdtemp(dir=self.staging, prefix='tmp-'))
+        retired = retired_parent / draft_id
+        source.rename(retired)
         sync_directory(self.root)
+        sync_directory(retired_parent)
+        sync_directory(self.staging)
+        shutil.rmtree(retired_parent)
+        sync_directory(self.staging)
 
     @staticmethod
     def _touches_excluded(manifest: dict, excluded: set[str]) -> bool:
