@@ -2605,7 +2605,7 @@ def project(history, turns, start, preamble, notices, briefing, held, arm, prior
     active = len(slots) - len(omitted)
     indexes, blocked = image_projection(active, protected, peak, block)
     omitted.update(removable[i][0] for i in indexes)
-    # The exact Pi message envelope is unavailable from wire digests. Approximate
+    # The exact player-host message envelope is unavailable from wire digests. Approximate
     # its size from the opening envelope, observed text, and base64 image lengths.
     projected_bytes = history.fixed_bytes + sum(part['bytes'] + 32 for part in preamble)
     projected_bytes += sum(notice.part['bytes'] + 32 for notice in notices)
