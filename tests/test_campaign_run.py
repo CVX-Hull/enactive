@@ -534,6 +534,55 @@ def test_custodian_binds_failed_tree_before_releasing_game_lock(tmp_path, monkey
         campaign_run.verify_userdir_digest(userdir, diagnostics['aborted_userdir_sha256'])
 
 
+def test_quit_eof_with_pending_native_request_refuses_clean_closeout_when_stage_records_takeover(tmp_path, monkeypatch):
+    from harness.computer.channel import NATIVE_EOF_REASON
+    from harness.computer.launch import stage_takeover_free_through_exit
+    from tools.campaign_player import finish_interruption
+
+    class _PendingEofChannel:
+        stopped = threading.Event()
+        stopped_by_native_eof = True
+
+        def stop_origin(self):
+            return dict(reason=NATIVE_EOF_REASON, source='native')
+
+    _PendingEofChannel.stopped.set()
+    # Simulate bridge stage log recording a physical takeover (takeover=1) before exit 0.
+    stage_dir = tmp_path / 'takeover-eof'
+    stage_dir.mkdir()
+    req_id = '7' * 32
+    (stage_dir / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        f'enactive-bridge-stage {{"ev":"claim","id":"{req_id}","kind":"input","rem_ms":5000,"cont_ms":15000,"mono_ms":10,"wall_ms":10}}\n'
+        f'enactive-bridge-stage {{"ev":"shutdown","session":"{SESSION}","takeover":1,"gen":1,"dropped":0,"mono_ms":20,"wall_ms":20}}\n',
+        encoding='utf-8',
+    )
+    (stage_dir / 'bridge-stage-1.log').touch()
+    takeover_free = stage_takeover_free_through_exit(stage_dir, SESSION)
+    assert takeover_free is False
+    # With normal exit 0 but takeover_free=False, close_native() returns False so Quit-EOF is NOT excused.
+    interruption = finish_interruption(
+        _PendingEofChannel(), accepted_finish=True, native_exit_zero=lambda: True and takeover_free,
+    )
+    assert interruption is not None
+    assert interruption['reason'] == 'Input permanently fenced outside accepted host cleanup'
+    # Contrast: takeover=0, gen=0, dropped=0 excuses clean Quit-EOF.
+    clean_dir = tmp_path / 'clean-eof'
+    clean_dir.mkdir()
+    (clean_dir / 'bridge-stage-0.log').write_text(
+        'enactive-bridge-stage {"ev":"segment","sequence":0,"dropped":0}\n'
+        f'enactive-bridge-stage {{"ev":"claim","id":"{req_id}","kind":"input","rem_ms":5000,"cont_ms":15000,"mono_ms":10,"wall_ms":10}}\n'
+        f'enactive-bridge-stage {{"ev":"shutdown","session":"{SESSION}","takeover":0,"gen":0,"dropped":0,"mono_ms":20,"wall_ms":20}}\n',
+        encoding='utf-8',
+    )
+    (clean_dir / 'bridge-stage-1.log').touch()
+    clean_takeover_free = stage_takeover_free_through_exit(clean_dir, SESSION)
+    assert clean_takeover_free is True
+    assert finish_interruption(
+        _PendingEofChannel(), accepted_finish=True, native_exit_zero=lambda: True and clean_takeover_free,
+    ) is None
+
+
 def _ownership(token=RELEASE_TOKEN):
     """A started cancellation latch bound to a fresh ownership pipe; returns it and the pipe's write end."""
     read_fd, write_fd = os.pipe()

@@ -326,10 +326,11 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             channel_cleanup_error=cleanup.get('channel_cleanup_error'),
             before_unlock_error=cleanup.get('before_unlock_error'),
         )
-        diagnostics['native_takeover_free_through_exit'] = owner.native_takeover_free_through_exit is True
+        takeover_free = owner.native_takeover_free_through_exit is True
+        diagnostics['native_takeover_free_through_exit'] = takeover_free
         if 'before_unlock_error' in cleanup:
             custody['save_evidence_error'] = cleanup['before_unlock_error']
-        return normal and not stopped.is_set()
+        return normal and takeover_free and not stopped.is_set()
 
     stopped.start()
     try:

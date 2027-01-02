@@ -271,12 +271,17 @@ def tagged_restore(message: bytes) -> tuple[str | None, dict | None]:
     return target, record
 
 
-def _validate_trace_attribution(version: str, message: str) -> None:
-    """Require software-owned trace-sessions attribution on every non-restore v1+ publication."""
+def _validate_trace_attribution(version: str, message: str,
+                                tree_by_version: Mapping[str, bytes] | None = None) -> None:
+    """Require software-owned trace-sessions attribution on every non-restore v1+ publication,
+    and require every restore tag's tree to match its target tag's tree."""
     target, record = tagged_restore(message.encode('utf-8'))
     if target is not None and record is not None:
         if int(target[1:]) >= _number(version):
             raise KnowledgeError(f'{version}: tagged restore target {target} is not earlier than {version}')
+        if tree_by_version is not None:
+            if target not in tree_by_version or tree_by_version[version] != tree_by_version[target]:
+                raise KnowledgeError(f'{version}: tagged restore tree differs from target {target}')
         return
     lines = message.splitlines()
     trailer = next((line.removeprefix('trace-sessions: ') for line in lines if line.startswith('trace-sessions: ')), None)
@@ -448,7 +453,16 @@ class Repository:
         if label is not None and _number(label) >= 1:
             ref = f'refs/tags/{version}' if tag is None else version
             msg = _git(self.path, 'show', '-s', '--format=%B', ref).decode('utf-8', 'replace')
-            _validate_trace_attribution(label, msg)
+            target, record = tagged_restore(msg.encode('utf-8'))
+            if target is not None and record is not None:
+                if int(target[1:]) >= _number(label):
+                    raise KnowledgeError(f'{label}: tagged restore target {target} is not earlier than {label}')
+                cur_tree = _git(self.path, 'rev-parse', '--verify', f'{ref}^{{tree}}').strip()
+                tgt_tree = _git(self.path, 'rev-parse', '--verify', f'refs/tags/{target}^{{tree}}').strip()
+                if cur_tree != tgt_tree:
+                    raise KnowledgeError(f'{label}: tagged restore tree differs from target {target}')
+            else:
+                _validate_trace_attribution(label, msg)
 
     def _show(self, version: str, relative: str) -> bytes:
         return _git(self.path, 'show', f'{version}:{relative}')
@@ -557,9 +571,10 @@ class Repository:
                         raise KnowledgeError(_SCHEMA_ERROR)
                     _knowledge_metadata(latest_meta)
                     self._verified_schema_commit = latest_oid
+                tree_by_version = {ver: tree for ver, _, tree in verified}
                 for version, _, _ in verified:
                     if _number(version) >= 1:
-                        _validate_trace_attribution(version, messages[version])
+                        _validate_trace_attribution(version, messages[version], tree_by_version)
         return verified, messages
 
     def reconcile(self) -> None:

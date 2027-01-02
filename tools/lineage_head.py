@@ -638,7 +638,7 @@ class Lineage:
                 if not git_dir.is_dir() or git_dir.is_symlink():
                     continue
                 repo_dir = git_dir.parent
-                if repo_dir.parent == knowledge_base or not repo_dir.parent.is_relative_to(knowledge_base):
+                if not repo_dir.parent.is_relative_to(knowledge_base):
                     continue
                 repo = Repository(repo_dir.parent, repo_dir.name)
                 try:

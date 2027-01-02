@@ -2109,6 +2109,28 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         lineage.verify_knowledge_not_invalidated(stale_pkg, no_curator_config)
     shutil.move(str(archived_root), str(knowledge_root))
 
+    # 5b. Documented default repository location directly under .runtime/state/knowledge/<game>
+    # must also be discovered when curator=None, and a forged restore tag with a mismatched tree must fail.
+    default_repo = Repository(runtime / 'state' / 'knowledge', 'cdda')
+    default_repo.ensure()
+    default_pkg = tmp_path / 'default-pkg'
+    default_pkg.mkdir()
+    knowledge_export.export(default_pkg, default_repo, version='v0', world='w', lineage='l')
+    lineage.verify_knowledge_not_invalidated(default_pkg, no_curator_config)
+    # Forged restore trailer whose tree differs from v0 must be rejected by both published() and snapshots().
+    forged_msg = (
+        'Restore v0 as v1\n\noperation: ' + ('0' * 32)
+        + '\nbase: v0\nrestored-from: v0\nrestore: {"seq": 1, "wall": 1.0, "target_version": 0}'
+    )
+    (default_repo.path / 'facts.jsonl').write_text('{"forged": true}\n', encoding='utf-8')
+    curator_git(default_repo.path, 'add', 'facts.jsonl')
+    curator_git(default_repo.path, 'commit', '-m', forged_msg)
+    curator_git(default_repo.path, 'tag', 'v1')
+    with pytest.raises(Exception, match='tagged restore tree differs from target v0'):
+        default_repo.published()
+    with pytest.raises(Exception, match='tagged restore tree differs from target v0'):
+        default_repo.snapshots()
+
     # 6. Contradictory (decreasing) monotonic stage timestamps fail closed both within and across segments.
     from harness.computer.launch import stage_takeover_free_through_exit
     sid_stage = '5' * 32
