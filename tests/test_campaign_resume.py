@@ -2084,12 +2084,19 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     lineage.verify_knowledge_not_invalidated(v4_pkg, config)
 
     # 5. Even on a lineage without a live curator (curator=None), nonempty exports from the shared
-    # project-local repository are still checked against recovery invalidation.
+    # project-local repository are positively verified against recovery invalidation, and fail closed
+    # if the source repository is archived/absent outside .runtime/state/knowledge.
     no_curator_config = dict(curator=None)
     with pytest.raises(ValueError, match='invalidated by aborted-session recovery v3'):
         lineage.verify_knowledge_not_invalidated(stale_pkg, no_curator_config)
     lineage.verify_knowledge_not_invalidated(fresh_pkg, no_curator_config)
     lineage.verify_knowledge_not_invalidated(v4_pkg, no_curator_config)
+    import shutil
+    archived_root = tmp_path / 'archived-knowledge'
+    shutil.move(str(knowledge_root), str(archived_root))
+    with pytest.raises(ValueError, match='was not found in any live curator repository'):
+        lineage.verify_knowledge_not_invalidated(stale_pkg, no_curator_config)
+    shutil.move(str(archived_root), str(knowledge_root))
 
     # 6. Contradictory (decreasing) monotonic stage timestamps fail closed both within and across segments.
     from harness.computer.launch import stage_takeover_free_through_exit

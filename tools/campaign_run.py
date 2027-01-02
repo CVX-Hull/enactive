@@ -284,19 +284,28 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             normal = (cleanup.get('normal_native_exit_zero') is True and native.get('returncode') == 0
                       and not native.get('signals'))
             if normal and not stopped.is_set():
-                # Capture the clean save snapshot while native custody lock is still held so
-                # deferred closeout advancement cannot be stranded by post-unlock userdir edits.
-                snapshots = lineage.path / 'save-snapshots'
-                _mkdir(snapshots)
-                sync_directory(lineage.path)
-                save_sha = save_ref['sha256']
-                snap_target = snapshots / save_sha
-                if _present(snap_target):
-                    verify_userdir_digest(snap_target, save_sha)
-                else:
-                    with staged_userdir(userdir, snapshots / f'.stage-{save_sha}', save_sha) as stage:
-                        stage.rename(snap_target)
-                sync_directory(snapshots)
+                # Best-effort pre-capture of the clean save snapshot while native custody lock is still
+                # held so deferred closeout advancement is resilient to post-unlock userdir edits.
+                # The receipt-bound save manifest is already sealed above; if snapshot publication hits
+                # ENOSPC or permission errors, keep closeout clean so deferred `advance` can still retry.
+                try:
+                    snapshots = lineage.path / 'save-snapshots'
+                    _mkdir(snapshots)
+                    sync_directory(lineage.path)
+                    save_sha = save_ref['sha256']
+                    snap_target = snapshots / save_sha
+                    if _present(snap_target):
+                        verify_userdir_digest(snap_target, save_sha)
+                    else:
+                        with staged_userdir(userdir, snapshots / f'.stage-{save_sha}', save_sha) as stage:
+                            stage.rename(snap_target)
+                    sync_directory(snapshots)
+                except Exception as exc:
+                    custody['save_snapshot_precapture_error'] = type(exc).__name__
+                    print(
+                        f'campaign_run: save_snapshot_precapture: {type(exc).__name__}: {str(exc)[:500]}',
+                        file=sys.stderr,
+                    )
 
     def close_native():
         cleanup = attempt('native_cleanup', lambda: owner.close(before_unlock=capture))

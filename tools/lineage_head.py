@@ -627,8 +627,12 @@ class Lineage:
                 return
             knowledge_base = self.runtime / 'state' / 'knowledge'
             if not knowledge_base.is_dir():
-                return
+                raise ValueError(
+                    f'Frozen knowledge version {delivered_version} cannot be verified: '
+                    f'no live curator repository root at {knowledge_base}'
+                )
             delivered_commit = delivered.get('commit')
+            matched_repo = False
             for git_dir in sorted(knowledge_base.rglob('.git')):
                 if not git_dir.is_dir() or git_dir.is_symlink():
                     continue
@@ -640,12 +644,18 @@ class Lineage:
                     continue
                 snapshots = repo.snapshots()
                 if delivered_version in snapshots and snapshots.commit(delivered_version) == delivered_commit:
+                    matched_repo = True
                     invalidated = recovery_invalidated_versions(snapshots)
                     if delivered_version in invalidated:
                         raise ValueError(
                             f'Frozen knowledge version {delivered_version} was invalidated by '
                             f'aborted-session recovery {invalidated[delivered_version]}'
                         )
+            if not matched_repo:
+                raise ValueError(
+                    f'Frozen knowledge version {delivered_version} ({delivered_commit}) was not found '
+                    f'in any live curator repository under {knowledge_base}'
+                )
             return
 
         curator_cfg_path = run_dir / 'curator-runner-config.json'

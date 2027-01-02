@@ -550,9 +550,10 @@ receipt (`save_evidence_ref`).
 A lineage's `lineage-head/5` is created with its `lineage-config/3` and gains a checkpoint only by clean closeout
 (see [lineage checkpoints](migration.md#lineage-checkpoints)); there is no conversion of a
 retained predecessor. On a normal, non-paused native exit (`returncode == 0` with no signals),
-the custodian (`tools/campaign_run.py`) captures, verifies, syncs and publishes the receipt-bound
+the custodian (`tools/campaign_run.py`) makes a best-effort pre-capture of the receipt-bound
 private snapshot at `save-snapshots/<save_manifest_sha256>/` under the lineage while it still
-holds the shared game lock. After a claimed run closes cleanly, the supervisor advances
+holds the shared game lock (recording any pre-capture error without invalidating the already-sealed
+save manifest). After a claimed run closes cleanly, the supervisor advances
 the head (`advance_on_closeout`); if that advancement was deferred, run
 `campaign_resume advance` (below). Advancement verifies the retained closeout records
 (terminal, receipt, driver record, save manifest and final plan commit). Under the
