@@ -3082,12 +3082,14 @@ def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication
     real_commit_snapshot = Repository.commit_snapshot
 
     def tracking_fsync(fd):
-        journal_path = repo.state / 'gate.jsonl'
-        if journal_path.exists():
-            st_fd = os.fstat(fd)
-            st_journal = journal_path.stat()
-            if (st_fd.st_dev, st_fd.st_ino) == (st_journal.st_dev, st_journal.st_ino):
-                events.append('fsync:gate.jsonl')
+        st_fd = os.fstat(fd)
+        candidates = [repo.state / 'gate.jsonl', *repo.state.glob('.gate.jsonl.tmp.*')]
+        for cand in candidates:
+            if cand.exists():
+                st_cand = cand.stat()
+                if (st_fd.st_dev, st_fd.st_ino) == (st_cand.st_dev, st_cand.st_ino):
+                    events.append('fsync:gate.jsonl')
+                    break
         return real_fsync(fd)
 
     def tracking_sync_dir(path):
@@ -3103,7 +3105,7 @@ def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication
     monkeypatch.setattr(gate_module, 'sync_directory', tracking_sync_dir)
     monkeypatch.setattr(Repository, 'commit_snapshot', tracking_commit_snapshot)
 
-    # 1. Submission verdict append must fsync gate.jsonl and sync repo.state.
+    # 1. Submission verdict append must fsync gate.jsonl (atomically) and sync repo.state.
     published = publish(repo, tmp_path, [change_fact('f1')])
     assert published['status'] == 'published' and published['version'] == 'v1'
     assert events == ['fsync:gate.jsonl', 'sync_dir:state']
@@ -3123,6 +3125,24 @@ def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication
                    frames=[f'{aborted_sid}-1'],
                    session_labels={aborted_sid: labels()})
     assert pub2['status'] == 'published' and pub2['version'] == 'v3'
+
+    # 4. A rejected restore_aborted_session (e.g. stale index.lock) whose atomic journal write is interrupted
+    # leaves gate.jsonl intact (no torn tail) so removing index.lock and retrying succeeds cleanly.
+    index_lock = repo.path / '.git' / 'index.lock'
+    index_lock.write_bytes(b'')
+    real_replace = os.replace
+    with pytest.MonkeyPatch.context() as crash_patch:
+        def interrupted_replace(src, dst):
+            if Path(dst) == repo.state / 'gate.jsonl':
+                raise OSError('simulated crash before atomic journal rename')
+            return real_replace(src, dst)
+        crash_patch.setattr(gate_module.os, 'replace', interrupted_replace)
+        interrupted = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid)
+        assert interrupted['status'] == 'unknown'
+        assert any('stale Git index lock' in d for d in interrupted['diagnostics'])
+    assert not list(repo.state.glob('.gate.jsonl.tmp.*'))
+    index_lock.unlink()
+
     events.clear()
     aborted_res = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid)
     assert aborted_res['status'] == 'published' and aborted_res['version'] == 'v4'

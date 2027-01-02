@@ -1985,3 +1985,83 @@ def test_editorial_baseline_preflight_rejects_invalid_queue_before_mutation(tmp_
     baseline_path.write_text(json.dumps(bad_absent), encoding='utf-8')
     with pytest.raises(ValueError, match='invalid absent editorial baseline'):
         hint_resolutions.plan_aborted_editorial_rollback(repo.state, aborted, set())
+
+
+def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
+    from harness.curator import gate as curator_gate
+    from harness.curator.knowledge import Repository
+    from tools import knowledge_export
+    from tools.curator_host import live_runner
+    from tools.lineage_head import Lineage
+
+    runtime = tmp_path / '.runtime'
+    knowledge_root = runtime / 'state' / 'knowledge' / 'main'
+    repo = Repository(knowledge_root, 'cdda')
+    repo.ensure()
+
+    def make_fact_sub(name, base, fact_id, sid, sname, ordinal, parent_name):
+        frame = f'{sid}-1'
+        sub = tmp_path / f'sub-{name}'
+        sub.mkdir()
+        (sub / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version=base, summary=f'Add {fact_id}',
+            changes=[dict(op='add_fact', fact=dict(
+                schema='curator-fact/8', record='fact', id=fact_id,
+                statement_kind='observation', subject='door',
+                text=f'Fact {fact_id}.', scope={}, tags=['world'], links=[],
+                citations=[frame],
+            ))],
+        )), encoding='utf-8')
+        frames = {frame: dict(session=sname, actor='actor-1', step=1, order=[ordinal, 1, 1])}
+        cov = dict(schema='curator-coverage/2', session=sname, actor='actor-1', last_step=1)
+        slabels = {sid: dict(name=sname, world='w', lineage='l', parent=parent_name,
+                             session_ordinal=ordinal, context={})}
+        verdict = curator_gate.gate(repo, sub, session_id=sname, window_frames=frames,
+                                    coverage=cov, session_kind='admission', session_labels=slabels)
+        assert verdict['status'] == 'published', verdict
+        return verdict['version']
+
+    parent_sid = '1' * 32
+    aborted_sid = '2' * 32
+    claim_id = '3' * 32
+    assert make_fact_sub('p1', 'v0', 'parent-fact', parent_sid, 's01', 1, None) == 'v1'
+    assert make_fact_sub('a1', 'v1', 'aborted-fact', aborted_sid, 's02', 2, 's01') == 'v2'
+    # Export v2 BEFORE recovery (simulating a stale prepared package frozen from the aborted tag).
+    stale_pkg = tmp_path / 'stale-pkg'
+    stale_pkg.mkdir()
+    knowledge_export.export(stale_pkg, repo, version='v2', world='w', lineage='l')
+
+    # Recover aborted session: restores v1 as v3 with recovery-claim.
+    restored = curator_gate.restore_aborted_session(repo, target='v1', session_id=aborted_sid, claim_id=claim_id)
+    assert restored['status'] == 'published' and restored['version'] == 'v3'
+
+    # 1. Exporter must refuse v2 after recovery, while still exporting v1 and v3.
+    with pytest.raises(ValueError, match='invalidated by aborted-session recovery v3'):
+        knowledge_export.published(repo, 'v2', world='w', lineage='l')
+    fresh_pkg = tmp_path / 'fresh-pkg'
+    fresh_pkg.mkdir()
+    knowledge_export.export(fresh_pkg, repo, version='v3', world='w', lineage='l')
+    v1_pkg = tmp_path / 'v1-pkg'
+    v1_pkg.mkdir()
+    knowledge_export.export(v1_pkg, repo, version='v1', world='w', lineage='l')
+
+    # 2. Lineage launch/package validator must reject the pre-recovery v2 package and accept v1 / v3.
+    lineage = Lineage(runtime, 'a' * 32)
+    (lineage.path / 'recoveries').mkdir(parents=True)
+    curator_cfg = dict(
+        schema=live_runner.CONFIG_SCHEMA, arm='terra',
+        knowledge_root=str(knowledge_root), binding_id='cdda',
+    )
+    for pkg in (stale_pkg, fresh_pkg, v1_pkg):
+        (pkg / 'curator-runner-config.json').write_text(json.dumps(curator_cfg), encoding='utf-8')
+    done_doc = dict(
+        schema='lineage-recovery-curator-done/1', claim_id=claim_id, session=aborted_sid,
+        target_version='v1', restored_version='v3', restored_commit=repo.tag_commit('v3'), status='published',
+    )
+    (lineage.path / 'recoveries' / f'{claim_id}.curator-done.json').write_text(json.dumps(done_doc), encoding='utf-8')
+    config = dict(curator=dict(config_sha256='0' * 64, drain_seconds=30.0))
+
+    with pytest.raises(ValueError, match='invalidated by lineage recovery'):
+        lineage.verify_knowledge_not_invalidated(stale_pkg, config)
+    lineage.verify_knowledge_not_invalidated(fresh_pkg, config)
+    lineage.verify_knowledge_not_invalidated(v1_pkg, config)

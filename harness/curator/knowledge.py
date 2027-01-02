@@ -291,6 +291,27 @@ def _validate_trace_attribution(version: str, message: str) -> None:
         raise KnowledgeError(f'{version}: tagged trace-sessions metadata is invalid')
 
 
+def recovery_invalidated_versions(snapshots: LazySnapshots) -> dict[str, str]:
+    """Return `{version: recovery_tag}` for every tag rolled back by an aborted-session recovery restore."""
+    invalidated: dict[str, str] = {}
+    for version in sorted(snapshots, key=_number):
+        if _number(version) < 1:
+            continue
+        message = snapshots.commit_message(version)
+        target, record = tagged_restore(message.encode('utf-8'))
+        if target is None or record is None:
+            continue
+        has_claim = any(
+            line.startswith('recovery-claim: ') and line.removeprefix('recovery-claim: ').strip()
+            for line in message.splitlines()
+        )
+        if not has_claim:
+            continue
+        for num in range(_number(target) + 1, _number(version)):
+            invalidated[f'v{num}'] = version
+    return invalidated
+
+
 def parse_records(data: bytes) -> list[dict]:
     return [strict_loads(line, KnowledgeError) for line in data.decode('utf-8').split('\n') if line.strip()]
 

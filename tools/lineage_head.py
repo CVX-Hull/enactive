@@ -601,6 +601,142 @@ class Lineage:
             shutil.rmtree(speculative)
             boundary.sync_directory(snapshots)
 
+    def verify_knowledge_not_invalidated(self, run_dir: Path, config: dict) -> None:
+        """Verify frozen package knowledge was not rolled back or invalidated by an aborted-session recovery."""
+        curator = config.get('curator')
+        if curator is None:
+            return
+        curator_cfg_path = run_dir / 'curator-runner-config.json'
+        if curator_cfg_path.is_symlink() or not curator_cfg_path.is_file():
+            raise ValueError('Launch requires the frozen curator-runner-config.json')
+        delivered_path = run_dir / 'delivered-knowledge.json'
+        if delivered_path.is_symlink() or not delivered_path.is_file():
+            raise ValueError('Launch requires the frozen delivered-knowledge.json')
+
+        from harness.curator.gate import _tagged_recovery_claim, _tagged_trace_sessions
+        from harness.curator.knowledge import (
+            Repository, parse_records, recovery_invalidated_versions, tagged_restore,
+        )
+        from harness.player.contracts import PlayerError
+        from harness.player.knowledge import Knowledge
+        from tools.curator_host import live_runner
+
+        try:
+            delivered = Knowledge(delivered_path).value
+        except (OSError, ValueError, RecursionError, PlayerError) as exc:
+            raise ValueError(f'Frozen delivered-knowledge.json is invalid: {exc}') from exc
+
+        done_records: list[dict] = []
+        done_expected_keys = {
+            'schema', 'claim_id', 'session', 'target_version',
+            'restored_version', 'restored_commit', 'status',
+        }
+        recoveries = self.path / 'recoveries'
+        if boundary._present(recoveries):
+            if recoveries.is_symlink() or not recoveries.is_dir():
+                raise ValueError('Lineage recoveries path is not a regular directory')
+            seen_done: set[str] = set()
+            for entry in sorted(recoveries.iterdir()):
+                if entry.name.startswith('.') or not entry.name.endswith('.json'):
+                    continue
+                if entry.name.endswith('.curator-done.json'):
+                    done = boundary.read_json_object(entry, 'lineage-recovery-curator-done/1')
+                    if set(done) != done_expected_keys or done['status'] not in ('published', 'unchanged'):
+                        raise ValueError(f'Invalid curator recovery completion record {entry.name}')
+                    if done['claim_id'] not in seen_done:
+                        done_records.append(done)
+                        seen_done.add(done['claim_id'])
+                    continue
+                rec = boundary.read_json_object(entry, LINEAGE_RECOVERY)
+                claim_id = rec.get('claim_id')
+                session_id = rec.get('session')
+                if not is_hex32(claim_id) or not is_hex32(session_id):
+                    raise ValueError(f'Invalid lineage recovery record {entry.name}')
+                done_path = recoveries / f'{claim_id}.curator-done.json'
+                if not boundary._present(done_path):
+                    raise ValueError(f'Missing curator recovery completion record for claim {claim_id}')
+                done = boundary.read_json_object(done_path, 'lineage-recovery-curator-done/1')
+                if (set(done) != done_expected_keys
+                        or done['claim_id'] != claim_id
+                        or done['session'] != session_id
+                        or done['status'] not in ('published', 'unchanged')):
+                    raise ValueError(f'Curator recovery completion record disagrees with recovery {claim_id}')
+                if claim_id not in seen_done:
+                    done_records.append(done)
+                    seen_done.add(claim_id)
+
+        delivered_version = delivered.get('version')
+        if delivered_version is None and not done_records:
+            return
+
+        curator_cfg = live_runner.read_config(curator_cfg_path, self.runtime)
+        repo = Repository(curator_cfg['knowledge_root'], curator_cfg['binding_id'])
+        if 'v0' not in repo._tags():
+            raise ValueError('Curator repository is missing required v0 tag')
+        snapshots = repo.snapshots()
+
+        aborted_sessions: set[str] = set()
+        for done in done_records:
+            aborted_sessions.add(done['session'])
+            restored_ver = done['restored_version']
+            if restored_ver not in snapshots or snapshots.commit(restored_ver) != done['restored_commit']:
+                raise ValueError(f'Curator recovery completion tag {restored_ver!r} disagrees with repository')
+            if done['status'] == 'published':
+                msg_bytes = snapshots.commit_message(restored_ver).encode('utf-8')
+                effective_target, restore_rec = tagged_restore(msg_bytes)
+                if (effective_target is None or restore_rec is None
+                        or _tagged_recovery_claim(msg_bytes) != done['claim_id']):
+                    raise ValueError(f'Curator recovery completion tag {restored_ver!r} lacks matching recovery metadata')
+                if (delivered_version is not None
+                        and int(effective_target[1:]) < int(delivered_version[1:]) < int(restored_ver[1:])):
+                    raise ValueError(
+                        f'Frozen knowledge version {delivered_version} was invalidated by '
+                        f'lineage recovery {done["claim_id"]} ({restored_ver})'
+                    )
+
+        if delivered_version is None:
+            return
+        if delivered_version not in snapshots:
+            raise ValueError(f'Frozen knowledge version {delivered_version} is missing from repository')
+        if delivered.get('commit') != snapshots.commit(delivered_version):
+            raise ValueError(f'Frozen knowledge commit for {delivered_version} disagrees with repository')
+        invalidated = recovery_invalidated_versions(snapshots)
+        if delivered_version in invalidated:
+            raise ValueError(
+                f'Frozen knowledge version {delivered_version} was invalidated by '
+                f'aborted-session recovery {invalidated[delivered_version]}'
+            )
+        if aborted_sessions:
+            if int(delivered_version[1:]) >= 1:
+                msg_bytes = snapshots.commit_message(delivered_version).encode('utf-8')
+                trace_sessions = _tagged_trace_sessions(msg_bytes) or []
+                for sid in aborted_sessions:
+                    if sid in trace_sessions:
+                        raise ValueError(
+                            f'Frozen knowledge version {delivered_version} attributes publication '
+                            f'to recovered aborted session {sid}'
+                        )
+            snap = snapshots[delivered_version]
+            prov = strict_loads(snap['provenance.json'].decode('utf-8'))
+            prov_sessions = set((prov.get('sessions') or {}).keys()) if isinstance(prov, dict) else set()
+            overlap = sorted(aborted_sessions & prov_sessions)
+            if overlap:
+                raise ValueError(
+                    f'Frozen knowledge version {delivered_version} contains provenance from '
+                    f'recovered aborted session {overlap[0]}'
+                )
+            for row in parse_records(snap['facts.jsonl']):
+                if row.get('record') != 'fact':
+                    continue
+                for citation in row.get('citations') or ():
+                    if isinstance(citation, str):
+                        for sid in aborted_sessions:
+                            if citation.startswith(f'{sid}-'):
+                                raise ValueError(
+                                    f'Frozen knowledge version {delivered_version} cites '
+                                    f'recovered aborted session {sid}'
+                                )
+
     def _prepare_aborted_curator(self, config: dict, run_dir: Path, profile: dict):
         curator = config.get('curator')
         if curator is None:

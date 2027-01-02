@@ -198,11 +198,32 @@ def _recovered_journal(repo: Repository) -> list[dict]:
     return [*rows, row]
 
 
-def _append_journal(repo: Repository, record: Mapping[str, object]) -> None:
-    """Durably append one validated gate verdict row to `gate.jsonl`."""
+def _append_journal(repo: Repository, record: Mapping[str, object], *, atomic: bool = False) -> None:
+    """Durably append one validated gate verdict row to `gate.jsonl`.
+
+    When `atomic` is true, publish `existing + row` via a synced temp file and `os.replace`
+    so a mid-write crash cannot leave a torn trailing line when no restore tag backs recovery."""
     repo.state.mkdir(parents=True, exist_ok=True)
-    with (repo.state / 'gate.jsonl').open('a', encoding='utf-8') as handle:
-        handle.write(json.dumps(record, ensure_ascii=False) + '\n')
+    path = repo.state / 'gate.jsonl'
+    encoded = (json.dumps(record, ensure_ascii=False) + '\n').encode('utf-8')
+    if atomic:
+        existing = path.read_bytes() if path.exists() else b''
+        tmp = repo.state / f'.gate.jsonl.tmp.{uuid.uuid4().hex}'
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(existing)
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+            sync_directory(repo.state)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write(encoded.decode('utf-8'))
         handle.flush()
         os.fsync(handle.fileno())
     sync_directory(repo.state)
@@ -396,7 +417,7 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
             verdict['status'], verdict['version'] = _failed_publication(repo, attempted_version)
         diagnostics.append(f'publication failed: {error}')
     try:
-        _append_journal(repo, verdict)
+        _append_journal(repo, verdict, atomic=True)
     except OSError:
         verdict['status'] = 'unknown'
         diagnostics.append('result reporting failed')
@@ -451,7 +472,7 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
         if result['status'] == 'rejected':
             result['restore'] = None
         try:
-            _append_journal(repo, result)
+            _append_journal(repo, result, atomic=result['status'] in ('rejected', 'unchanged'))
         except OSError:
             result['status'] = 'unknown'
             result['diagnostics'].append('result reporting failed')
@@ -674,7 +695,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         if result['status'] == 'rejected':
             result['restore'] = None
         try:
-            _append_journal(repo, result)
+            _append_journal(repo, result, atomic=result['status'] in ('rejected', 'unchanged'))
         except OSError:
             result['status'] = 'unknown'
             result['diagnostics'].append('result reporting failed')

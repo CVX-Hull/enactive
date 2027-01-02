@@ -14,7 +14,9 @@ import sys
 
 from harness.curator import check, temporal
 from harness.contracts import valid_world_label
-from harness.curator.knowledge import KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, parse_records
+from harness.curator.knowledge import (
+    KnowledgeError, LazySnapshots, Repository, _knowledge_metadata, parse_records, recovery_invalidated_versions,
+)
 from harness.jsonio import canonical, strict_loads
 from harness.player.knowledge import EMPTY_HISTORY, SCHEMA, _classified, _valid as valid_delivery, empty
 from harness.trace.projection import valid_context
@@ -177,6 +179,11 @@ class _Snapshot(temporal.Snapshot):
 class _TargetView(temporal.BranchView):
     def __init__(self, history: LazySnapshots, game: str, version: str, world: str | None,
                  lineage: str | None, context: dict):
+        invalidated = recovery_invalidated_versions(history)
+        if version in invalidated:
+            raise ValueError(
+                f'knowledge version {version} was invalidated by aborted-session recovery {invalidated[version]}'
+            )
         self.published_snapshots, self.game = history, game
         self.world, self.lineage, self.context = world, lineage, context
         self.internal = {}

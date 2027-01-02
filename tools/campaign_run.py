@@ -96,6 +96,7 @@ def _require_launch(directory, profile, target, manifest_sha, lineage, root, adm
             raise ValueError('Lineage checkpoint changed before native launch')
         parent = head['checkpoint']
         lineage_config = lineage._read_config(head)
+        lineage.verify_knowledge_not_invalidated(directory, lineage_config)
     knowledge_root = None
     if isinstance(lineage_config, dict) and lineage_config.get('curator') is not None:
         curator_cfg_path = directory / 'curator-runner-config.json'
