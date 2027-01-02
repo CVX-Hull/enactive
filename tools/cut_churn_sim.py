@@ -28,8 +28,8 @@ from tools.campaign_evidence import (
     complete_session, sealed_actor_traces, write_offline_report,
 )
 from tools.eviction_prefix_replay import (  # noqa: E402
-    Batch, DEFAULT_PAYLOAD_LIMIT, EvaluationError, HOST_CHARS_PER_TOKEN, IMAGE_CHARS, WIRE_BYTES_CUT_WATERMARK,
-    WIRE_ENVELOPE_MARGIN, base64_size, calibrate_billing, charge, chars,
+    Batch, DEFAULT_PAYLOAD_LIMIT, EvaluationError, HOST_CHARS_PER_TOKEN, IMAGE_CHARS, Result,
+    WIRE_BYTES_CUT_WATERMARK, WIRE_ENVELOPE_MARGIN, base64_size, calibrate_billing, charge, chars,
     common_prefix, decode_projection, estimate_usage, image_key, image_projection, image_ref,
     marker, projection_size, rates_for, read_actor, read_json_file, render,
     source_bytes, source_digest, text_part, tokens,
@@ -181,6 +181,7 @@ class Turn:
     operations: tuple
     assistant_chars: int
     results: list  # (text characters, [(slot, wire bytes, marker characters), ...])
+    ambiguous_binding: bool = False
 
 
 @dataclass
@@ -244,6 +245,7 @@ class History:
     plan_reaffirmed_ids: dict = field(default_factory=dict)
     has_detector_trace: bool = False
     unmatched_pre_dispatch_stop: dict | None = None
+    opening_version: int | None = None
 
 
 _NODE_UPDATE_SCRIPT = """
@@ -367,11 +369,12 @@ class SnapshotUpdateResolver:
     """Reconstruct host.mjs updateDelivery notices from sealed delivered-knowledge/7 snapshots."""
 
     def __init__(self, knowledge_files: dict[int, Path], working_state_files: dict[int, Path],
-                 *, opening_ordinal: int = 0, session: str = '',
+                 *, opening_ordinal: int = 0, opening_version: int | None = None, session: str = '',
                  indexed_sources: tuple[str, ...] = (), available_sources: tuple[str, ...] = ()):
         self.knowledge_files = dict(knowledge_files)
         self.working_state_files = dict(working_state_files)
         self.opening_ordinal = opening_ordinal
+        self.opening_version = opening_version
         self.session = session
         self.indexed_sources = tuple(indexed_sources)
         self.available_sources = tuple(available_sources)
@@ -396,14 +399,18 @@ class SnapshotUpdateResolver:
                     match = version_re.match(path.name)
                     if match and path.is_file():
                         knowledge_files[int(match.group(1))] = path
-        for candidate in (run / 'delivered-knowledge.json', directory / 'delivered-knowledge.json'):
+        opening_version: int | None = None
+        for candidate in (directory / 'delivered-knowledge.json', run / 'delivered-knowledge.json'):
             if candidate.is_file():
                 try:
                     doc = json.loads(candidate.read_text(encoding='utf-8'))
                 except (OSError, ValueError):
                     continue
                 if isinstance(doc, dict) and doc.get('schema') == 'delivered-knowledge/7':
-                    knowledge_files.setdefault(version_number(doc.get('version')), candidate)
+                    ver = version_number(doc.get('version'))
+                    if opening_version is None:
+                        opening_version = ver
+                    knowledge_files.setdefault(ver, candidate)
         working_state_files: dict[int, Path] = {}
         commits_dir = run / 'working-state-commits'
         if commits_dir.is_dir():
@@ -462,6 +469,7 @@ class SnapshotUpdateResolver:
                 pass
         return cls(
             knowledge_files, working_state_files, opening_ordinal=opening_ordinal,
+            opening_version=opening_version,
             session=session, indexed_sources=indexed_sources, available_sources=available_sources,
         )
 
@@ -1042,19 +1050,119 @@ def assistant_chars(parts, starts, narration):
     return size
 
 
+def _row_matches_result(row, result) -> bool:
+    if row is None:
+        return not result.images
+    if not isinstance(row, dict):
+        return False
+    res_obj = row.get('result') or {}
+    raw_items = res_obj.get('content')
+    if raw_items is None:
+        return not result.images
+    items = [{'type': 'text', 'text': 'MCP isError: true'}, *raw_items] if res_obj.get('isError') else list(raw_items)
+    row_refs = tuple(image_ref(part) for part in items if isinstance(part, dict) and part.get('type') == 'image_reference')
+    res_refs = tuple(image_ref(part) for part in result.images)
+    if row_refs != res_refs:
+        return False
+    if not result.images:
+        body = '\n'.join(part['text'] for part in items if isinstance(part, dict) and part.get('type') == 'text')
+        if not body.strip():
+            body = '(no tool output)'
+        return dict(result.part, **text_part('tool', 'tool_result_text', body)) == result.part
+    obs_omitted = {result.slot_key(part) for part in result.images if part.get('state') == 'omitted'}
+    probe = Result(result.part, result.images, items, result.occurrence, result.slot_id)
+    return probe.render(obs_omitted)[0][0] == result.part
+
+
+def _bind_call_results(manifest_results, rows):
+    """Bind host telemetry rows for one call_id onto manifest result positions in order."""
+    row_list = rows if isinstance(rows, list) else ([rows] if isinstance(rows, dict) else [])
+    m = len(manifest_results)
+    k = len(row_list)
+    if k == 0:
+        return [None] * m, [None] * m, False
+    if k > m:
+        return [None] * m, [None] * m, True
+    if k == m:
+        if all(_row_matches_result(row, res) for row, res in zip(row_list, manifest_results)):
+            return list(row_list), list(range(k)), False
+        if m == 1:
+            row = row_list[0]
+            if isinstance(row, dict):
+                raw_items = (row.get('result') or {}).get('content') or []
+                row_refs = tuple(
+                    image_ref(p) for p in raw_items if isinstance(p, dict) and p.get('type') == 'image_reference'
+                )
+                res_refs = tuple(image_ref(p) for p in manifest_results[0].images)
+                if row_refs == res_refs:
+                    return list(row_list), [0], False
+            elif row is None and not manifest_results[0].images:
+                return [None], [0], False
+        return [None] * m, [None] * m, True
+
+    solutions = []
+
+    def _search(r_idx, m_idx, chosen):
+        if len(solutions) > 1:
+            return
+        if r_idx == k:
+            solutions.append(chosen)
+            return
+        remaining = k - r_idx
+        for pos in range(m_idx, m - remaining + 1):
+            if _row_matches_result(row_list[r_idx], manifest_results[pos]):
+                _search(r_idx + 1, pos + 1, (*chosen, pos))
+
+    _search(0, 0, ())
+    if len(solutions) != 1:
+        return [None] * m, [None] * m, True
+    bound_rows = [None] * m
+    bound_indices = [None] * m
+    for r_idx, pos in enumerate(solutions[0]):
+        bound_rows[pos] = row_list[r_idx]
+        bound_indices[pos] = r_idx
+    return bound_rows, bound_indices, False
+
+
 def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
     operations, results, assistant = [], [], []
-    seen = Counter()
+    by_call = defaultdict(list)
     for block in blocks:
         if not isinstance(block, Batch):
             assistant.append(block)
             continue
         for result in block.results:
+            by_call[result.part['tool_call_id']].append(result)
+    bound_by_call = {}
+    bound_starts = dict(tool_starts)
+    ambiguous_binding = False
+    call_counts = Counter(
+        part['tool_call_id'] for part in assistant if part.get('kind') == 'tool_call'
+    )
+    for call_id, manifest_results in by_call.items():
+        b_rows, b_indices, amb = _bind_call_results(manifest_results, tool_results.get(call_id))
+        bound_by_call[call_id] = b_rows
+        if amb:
+            ambiguous_binding = True
+        if call_counts[call_id] == len(manifest_results):
+            raw_starts = tool_starts.get(call_id)
+            starts_list = (
+                raw_starts if isinstance(raw_starts, list)
+                else ([raw_starts] if isinstance(raw_starts, dict) else [])
+            )
+            bound_starts[call_id] = [
+                starts_list[idx] if idx is not None and idx < len(starts_list) else None
+                for idx in b_indices
+            ]
+    seen = Counter()
+    for block in blocks:
+        if not isinstance(block, Batch):
+            continue
+        for result in block.results:
             call_id = result.part['tool_call_id']
-            rows = tool_results.get(call_id)
             idx = seen[call_id]
             seen[call_id] += 1
-            row = rows[idx] if isinstance(rows, list) and idx < len(rows) else (rows if isinstance(rows, dict) else None)
+            row = bound_by_call[call_id][idx]
             if row and row['tool'] in OPERATION_TOOLS:
                 operation = operation_from_result(row, actor)
                 if operation is not None:
@@ -1070,7 +1178,10 @@ def make_turn(blocks, tool_starts, tool_results, narration, actor, encodings):
                 slot_key = (result.occurrence, image_key(image)) if result.occurrence else image_key(image)
                 images.append((slot_key, base64_size(wire_size), chars(marker(image))))
             results.append((text_size, images))
-    return Turn(blocks, tuple(operations), assistant_chars(assistant, tool_starts, narration), results)
+    return Turn(
+        blocks, tuple(operations), assistant_chars(assistant, bound_starts, narration),
+        results, ambiguous_binding=ambiguous_binding,
+    )
 
 
 def split_context(blocks, prior_turns=()):
@@ -1099,7 +1210,7 @@ def split_context(blocks, prior_turns=()):
     return head, turns, tail
 
 
-def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordinal=0):
+def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordinal=0, initial_opening_version=None):
     """Join complete logical request boundaries using physical attempt IDs."""
     starts, groups = {}, defaultdict(list)
     for event in actor.events:
@@ -1147,6 +1258,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     control_active = False
     retained_turns = removed_turns = 0
     version = -1
+    opening_version: int | None = initial_opening_version
     prev_recorded_version = -1
     prev_recorded_cut_version = None
     prev_recorded_cut_start = 0
@@ -1494,8 +1606,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         requeued = list(previous_update_keys) if stripped_prefix > 0 else []
         current_update_keys = []
         for delivery in deliveries[logical]:
-            version = max(version, version_number(delivery.get('version')))
+            deliv_ver = version_number(delivery.get('version'))
+            version = max(version, deliv_ver)
             if delivery.get('kind') == 'briefing':
+                if not boundaries and opening_version is None and deliv_ver >= 0:
+                    opening_version = deliv_ver
                 fresh_briefing = cut.get('briefing_tokens', tokens(chars(delivery['text'])))
                 parsed_briefing = parse_envelope_json(delivery.get('text'))
                 if parsed_briefing is not None:
@@ -1529,8 +1644,12 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 assignment_chars = max(0, sum(part['bytes'] for part in opening_parts)
                                        - round(fresh_briefing * HOST_CHARS_PER_TOKEN))
             opening_briefing = fresh_briefing
-            prev_recorded_cut_version = version
-        version_arrived = bool(update_parts) or (bool(boundaries) and version > prev_recorded_version)
+            if opening_version is None:
+                opening_version = version if not update_parts else -1
+            prev_recorded_cut_version = opening_version
+        version_arrived = bool(update_parts) or (
+            (version > opening_version) if not boundaries else (version > prev_recorded_version)
+        )
         prev_recorded_version = version
         non_sys_head = [part for part in head if part.get('role') != 'system']
         is_recorded_cut = cut.get('outcome') == 'cut'
@@ -1635,7 +1754,8 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                    context_reserve_tokens=route.get('context_reserve_tokens', 0),
                    max_tokens=model['maxTokens'], has_handoff=has_handoff,
                    plan_reaffirmed_ids=plan_reaffirmed_ids, has_detector_trace=True,
-                   unmatched_pre_dispatch_stop=unmatched_pre_dispatch_stop), encodings
+                   unmatched_pre_dispatch_stop=unmatched_pre_dispatch_stop,
+                   opening_version=opening_version), encodings
 
 
 @dataclass
@@ -2076,11 +2196,15 @@ def simulate(history, encodings, arm, calibration):
     start, cut_revision, rewrites = 0, 0, 0
     demand, notices, usage_anchor = (), [], None
     notice_steps = {}
-    last_cut_version = history.boundaries[0].version if history.boundaries else None
-    last_delivered_version = last_cut_version
-    last_announced_version = last_cut_version
+    opening_version = (
+        history.opening_version if history.opening_version is not None
+        else (history.boundaries[0].version if history.boundaries else None)
+    )
+    last_cut_version = opening_version
+    last_delivered_version = opening_version
+    last_announced_version = opening_version
     last_delivered_coverage = history.boundaries[0].coverage if history.boundaries else (-1, None)
-    last_delivered_briefing = history.boundaries[0].fresh_briefing if history.boundaries else 0
+    last_delivered_briefing = history.opening_briefing if history.boundaries else 0
     last_delivered_payload = history.boundaries[0].briefing_payload if history.boundaries else None
     held_search = held_edge = None
     previous_billed = previous_cached = None
@@ -2102,8 +2226,8 @@ def simulate(history, encodings, arm, calibration):
     threshold = history.context_reserve_tokens - history.max_tokens
     cut_marks = route_cut_marks(history.route)
     watermark_floor = int(cut_marks['high_mark'] * PRE_CUT_WATERMARK_RATIO) if cut_marks is not None else None
-    prev_recorded_version = history.boundaries[0].version if history.boundaries else -1
-    prev_recorded_announced = last_cut_version
+    prev_recorded_version = opening_version if opening_version is not None else -1
+    prev_recorded_announced = opening_version
     accrued_active_decisions = 0
     last_ws_ordinal = history.boundaries[0].commit_ordinal if history.boundaries else 0
     carried_ws_state: dict | None = None
@@ -2142,6 +2266,10 @@ def simulate(history, encodings, arm, calibration):
     for boundary in history.boundaries:
         if boundary.turn is not None:
             turns.append(boundary.turn)
+            if boundary.turn.ambiguous_binding:
+                indeterminate_from = boundary.request_id
+                indeterminate_reason = 'ambiguous-tool-result-binding'
+                break
             if boundary.commit_ordinal != last_ws_ordinal:
                 prev_ord = last_ws_ordinal
                 curr_ord = boundary.commit_ordinal
@@ -2879,8 +3007,25 @@ def simulate(history, encodings, arm, calibration):
     def distribution(values):
         return dict(mean=round(mean(values), 2), p95=sorted(values)[ceil(.95 * len(values)) - 1]) if values else None
 
+    reached_pre_dispatch_stop = (
+        indeterminate_from is None
+        and blocked_at is None
+        and history.unmatched_pre_dispatch_stop is not None
+    )
+    arm_pre_dispatch_stop = (
+        dict(
+            stop_reason=history.unmatched_pre_dispatch_stop['stop_reason'],
+            request_ids=list(history.unmatched_pre_dispatch_stop['request_ids']),
+        )
+        if reached_pre_dispatch_stop else None
+    )
+    comparison_status = (
+        'indeterminate' if indeterminate_from
+        else ('partial' if reached_pre_dispatch_stop else 'complete')
+    )
     result = dict(
-        requests=len(retained), comparison_status='indeterminate' if indeterminate_from else 'complete',
+        requests=len(retained), comparison_status=comparison_status,
+        pre_dispatch_stop=arm_pre_dispatch_stop,
         indeterminate_from=indeterminate_from, indeterminate_reason=indeterminate_reason,
         blocked_at=blocked_at, stop_reason=stop_reason, cuts=tally(cut_events, 'cut'),
         held_back=tally(cut_events, 'held-back'), mid_window_eviction_rewrites=rewrites,
@@ -3003,7 +3148,11 @@ def markdown(report):
 
             usd_cell = (
                 f'indeterminate from {row["indeterminate_from"]} (prefix {row["estimated_usd"]})'
-                if row.get('comparison_status') == 'indeterminate' else row['estimated_usd']
+                if row.get('comparison_status') == 'indeterminate'
+                else (
+                    f'partial ({row["estimated_usd"]})'
+                    if row.get('comparison_status') == 'partial' else row['estimated_usd']
+                )
             )
             lines.append(f'| {arm} | {row["requests"]} | {counts("cuts")} | {counts("held_back")} | '
                          f'{row["mid_window_eviction_rewrites"]} | {distribution("retained_images")} | '
@@ -3012,8 +3161,13 @@ def markdown(report):
         for arm, row in actor['arms'].items():
             if row.get('comparison_status') == 'indeterminate':
                 lines.extend(['', f'{arm} comparison is indeterminate from {row["indeterminate_from"]} '
-                              f'({row["indeterminate_reason"]}): counterfactual mid-segment knowledge updates '
-                              'could not be reconstructed from the sealed trace.'])
+                              f'({row["indeterminate_reason"]}): counterfactual host state '
+                              'could not be deterministically reconstructed from the sealed trace.'])
+            if row.get('comparison_status') == 'partial':
+                stop_info = row.get('pre_dispatch_stop') or {}
+                req_desc = ', '.join(stop_info.get('request_ids') or ()) or 'terminal'
+                lines.extend(['', f'{arm} comparison is partial: sealed trace ended at a pre-dispatch stop '
+                              f'({stop_info.get("stop_reason")}) without a dispatched manifest ({req_desc}).'])
             if row['blocked_at']:
                 lines.extend(['', f'{arm} reached {row["stop_reason"]} at {row["blocked_at"]}.'])
             if row.get('uncertain_carried_updates'):
@@ -3074,10 +3228,15 @@ def main(argv=None):
         calibrations = {group: calibrate_billing(traces) for group, traces in by_billing_group.items()}
         for directory, (actor, assignment) in actors.items():
             resolver = SnapshotUpdateResolver.from_actor_dir(directory)
-            history, encodings = reconstruct(actor, assignment, initial_commit_ordinal=resolver.opening_ordinal)
+            history, encodings = reconstruct(
+                actor, assignment,
+                initial_commit_ordinal=resolver.opening_ordinal,
+                initial_opening_version=resolver.opening_version,
+            )
             history.update_resolver = resolver
             if history.boundaries:
-                exact_opening = resolver.opening_briefing_tokens(history.boundaries[0].version, resolver.opening_ordinal)
+                open_ver = history.opening_version if history.opening_version is not None else history.boundaries[0].version
+                exact_opening = resolver.opening_briefing_tokens(open_ver, resolver.opening_ordinal)
                 if exact_opening is not None:
                     history.opening_briefing = exact_opening
             try:

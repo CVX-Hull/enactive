@@ -2677,3 +2677,146 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 pin_ok_resolver.close()
         finally:
             pin_resolver.close()
+
+        # 62. Reused call_id with Pi validation error binds telemetry by content/images and flags ambiguous bindings.
+        from tools.cut_churn_sim import Batch, cut_limits, make_turn, markdown
+        from tools.eviction_prefix_replay import Result
+        inv_a_part = dict(text_part('tool', 'tool_result_text', 'Validation failed for A'), tool_call_id='A')
+        ok_b_part = dict(text_part('tool', 'tool_result_text', 'ok-b'), tool_call_id='B')
+        ok_a_part = dict(text_part('tool', 'tool_result_text', 'ok-a'), tool_call_id='A')
+        op_b = operation_id(21)
+        op_a = operation_id(22)
+        tr_aba = {
+            'A': [dict(tool='computer_input', result=dict(
+                structuredContent=dict(operation_id=op_a, delivery='delivered', session='s', actor_id='a'),
+                content=[dict(type='text', text='ok-a')],
+            ))],
+            'B': [dict(tool='computer_input', result=dict(
+                structuredContent=dict(operation_id=op_b, delivery='delivered', session='s', actor_id='a'),
+                content=[dict(type='text', text='ok-b')],
+            ))],
+        }
+        batch_aba = Batch([
+            Result(inv_a_part, [], None, 0),
+            Result(ok_b_part, [], None, 0),
+            Result(ok_a_part, [], None, 1),
+        ], None)
+        turn_aba = make_turn([batch_aba], {}, tr_aba, {}, dict(session='s', actor_id='a'), {})
+        assert turn_aba.ambiguous_binding is False
+        assert turn_aba.operations == (op_b, op_a)
+        assert cut_limits([turn_aba, Turn([], (), 10, [])], 0, op_b)[0] == 0
+
+        # Ambiguous binding (two imageless manifest results, one redacted history row) marks turn & simulation indeterminate.
+        amb_batch = Batch([
+            Result(dict(text_part('tool', 'tool_result_text', 'err-1'), tool_call_id='H'), [], None, 0),
+            Result(dict(text_part('tool', 'tool_result_text', 'hist-2'), tool_call_id='H'), [], None, 1),
+        ], None)
+        amb_turn = make_turn(
+            [amb_batch], {},
+            {'H': [dict(tool='player_knowledge_read', result=dict(history=dict(outcome='ok')))]},
+            {}, dict(session='s', actor_id='a'), {},
+        )
+        assert amb_turn.ambiguous_binding is True
+        amb_hist = replace(
+            pre_hist,
+            unmatched_pre_dispatch_stop=None,
+            boundaries=[replace(pre_hist.boundaries[0], turn=amb_turn)],
+        )
+        amb_res = simulate(amb_hist, pre_enc, (59, 20), wm_cal)
+        assert amb_res['comparison_status'] == 'indeterminate'
+        assert amb_res['indeterminate_reason'] == 'ambiguous-tool-result-binding'
+        assert amb_res['indeterminate_from'] == 'request-1'
+
+        # 63. Request 1 with v1 opening briefing and v2 update preserves v1 opening_version as initial cut baseline.
+        r1_dir = Path(td) / 'r1-update-baseline' / 'actors' / 'actor-1'
+        r1_dir.mkdir(parents=True)
+        r1_k1 = dict(
+            empty_knowledge(),
+            version='v1', commit='1' * 40, repository_id='2' * 40,
+            coverage=dict(schema='curator-coverage/2', session=sess_b, actor='actor-1', last_step=1),
+        )
+        (r1_dir / 'delivered-knowledge.json').write_text(json.dumps(r1_k1), encoding='utf-8')
+        r1_upd_text = (
+            'BEGIN KNOWLEDGE UPDATE\n'
+            + json.dumps(dict(schema='knowledge-update/1', version='v2', added_facts=[dict(id='f1')]))
+            + '\nEND KNOWLEDGE UPDATE'
+        )
+        r1_upd_part = text_part('user', 'text', r1_upd_text)
+        r1_parts = [*pre_parts, r1_upd_part]
+        r1_rows = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session=sess_b,
+                 **{k: v for k, v in pre_route.items() if k != 'model'}),
+            dict(type='knowledge-delivery', outcome='delivered', kind='briefing', version='v1',
+                 delivered_knowledge_schema='delivered-knowledge/7',
+                 receiving_player_request_id='request-1', text='opening v1 briefing'),
+            dict(type='knowledge-delivery', outcome='delivered', kind='update', version='v2',
+                 delivered_knowledge_schema='delivered-knowledge/7',
+                 receiving_player_request_id='request-1', text=r1_upd_text),
+            dict(type='context-estimate', request_id='request-1', tokens=10, heuristic_tokens=10),
+            dict(type='request-start', request_id='request-1', logical_request_id='request-1',
+                 purpose='player', payload_bytes=200),
+            dict(type='context-manifest', request_id='request-1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(r1_parts), parts=[dict(p, index=i) for i, p in enumerate(r1_parts)]),
+            dict(type='response-complete', request_id='request-1', purpose='player',
+                 usage_available=True, reported_cost_usd='0.0000175',
+                 usage=dict(cacheRead=0, cacheWrite=10, output=1, input=0)),
+            dict(type='settled', spent_usd='0.0000175', reason='completed'),
+        ]
+        r1_host = r1_dir / 'host.jsonl'
+        r1_host.write_text(''.join(json.dumps(r) + '\n' for r in r1_rows), encoding='utf-8')
+        r1_resolver = SnapshotUpdateResolver.from_actor_dir(r1_dir)
+        try:
+            assert r1_resolver.opening_version == 1
+        finally:
+            r1_resolver.close()
+        r1_hist, r1_enc = reconstruct(read_actor(r1_host, pre_route, None))
+        assert r1_hist.opening_version == 1
+        assert r1_hist.boundaries[0].version == 2
+        # Verify simulate keeps last_cut_version=1 through a request-1 v2 update so a later cut diffs from v1.
+        seen_cut_baselines = []
+
+        class _BaselineSpyResolver:
+            def changes_since(self, prev_v, target_v, rev, **kw):
+                seen_cut_baselines.append((prev_v, target_v))
+                return dict(added_facts=[dict(id='f1')])
+
+            def cut_briefing_chars(self, prev_v, target_v, rev, **kw):
+                return 20
+
+            def cut_briefing(self, prev_v, target_v, rev, **kw):
+                return 20, dict(version='v2')
+
+        r1_cut_route = {**pre_route, 'context_cut': {'high_mark': 100, 'low_mark': 100, 'min_free': 1}}
+        r1_turn_a = Turn([text_part('assistant', 'text', 'a' * 20_000)], (operation_id(30),), 20_000, [(10, [])])
+        r1_turn_b = Turn([text_part('assistant', 'text', 'b' * 100)], (operation_id(31),), 100, [(10, [])])
+        r1_b0 = replace(r1_hist.boundaries[0], coverage=(2, operation_id(30)), attempts=[])
+        r1_b1 = replace(r1_b0, request_id='request-2', turn=r1_turn_a, update_parts=[], update_deltas=(),
+                        version_arrived=False, coverage=(2, operation_id(30)))
+        r1_b2 = replace(r1_b0, request_id='request-3', turn=r1_turn_b, update_parts=[], update_deltas=(),
+                        version_arrived=False, coverage=(2, operation_id(30)))
+        r1_sim_hist = replace(
+            r1_hist, route=r1_cut_route, boundaries=[r1_b0, r1_b1, r1_b2],
+            update_resolver=_BaselineSpyResolver(),
+        )
+        r1_sim_res = simulate(r1_sim_hist, r1_enc, (59, 20), wm_cal)
+        assert r1_sim_res['cuts']
+        assert seen_cut_baselines and seen_cut_baselines[0] == (1, 2)
+
+        # 64. Arms reaching an unmatched pre-dispatch stop report comparison_status='partial' + pre_dispatch_stop.
+        assert pre_res['comparison_status'] == 'partial'
+        assert pre_res['pre_dispatch_stop'] == dict(stop_reason='context-image-limit', request_ids=['request-2'])
+        pre_res_30 = simulate(pre_hist, pre_enc, (30, 10), wm_cal)
+        assert pre_res_30['comparison_status'] == 'partial'
+        assert pre_res_30['pre_dispatch_stop'] == dict(stop_reason='context-image-limit', request_ids=['request-2'])
+        assert body_res['comparison_status'] == 'partial'
+        assert body_res['pre_dispatch_stop'] == dict(stop_reason='body-size', request_ids=['request-3'])
+        partial_md = markdown(dict(
+            scope='test',
+            actors=[dict(
+                actor='a',
+                arms={'59/20': pre_res, '30/10': pre_res_30},
+                calibration=pre_res['calibration'],
+            )],
+        ))
+        assert '30/10 comparison is partial: sealed trace ended at a pre-dispatch stop (context-image-limit)' in partial_md
+        assert 'request-2' in partial_md
