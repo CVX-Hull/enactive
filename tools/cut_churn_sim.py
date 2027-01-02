@@ -115,6 +115,7 @@ class Boundary:
     recorded_cut_version: int | None = None
     recorded_cut_prev_version: int | None = None
     recorded_cut_prev_start: int | None = None
+    refused_candidate_versions: tuple[int, ...] = ()
 
 
 @dataclass
@@ -142,7 +143,7 @@ import { pathToFileURL } from 'node:url';
 const knowledgePath = process.env.SIM_KNOWLEDGE_MJS;
 const wsPath = process.env.SIM_WS_MJS;
 const { updateDelivery, cutKnowledge, openingBriefing } = await import(pathToFileURL(knowledgePath).href);
-const { boardSeeds, emptyWorkingState } = await import(pathToFileURL(wsPath).href);
+const { boardSeeds, emptyWorkingState, advanceWorkingStateCut, WorkingStateError } = await import(pathToFileURL(wsPath).href);
 const cache = new Map();
 const load = (p) => {
   if (!cache.has(p)) cache.set(p, JSON.parse(readFileSync(p, 'utf8')));
@@ -154,7 +155,22 @@ for await (const line of rl) {
   const req = JSON.parse(line);
   const rawWs = req.wsPath ? load(req.wsPath) : null;
   const ws = rawWs && rawWs.state ? rawWs.state : rawWs;
-  if (req.kind === 'opening_briefing') {
+  if (req.kind === 'validate_ws_cut') {
+    if (!ws || !Array.isArray(ws.items)) {
+      process.stdout.write(JSON.stringify({ valid: true }) + '\\n');
+    } else {
+      try {
+        advanceWorkingStateCut(ws, req.accrued || 0);
+        process.stdout.write(JSON.stringify({ valid: true }) + '\\n');
+      } catch (err) {
+        if (err instanceof WorkingStateError) {
+          process.stdout.write(JSON.stringify({ valid: false }) + '\\n');
+        } else {
+          throw err;
+        }
+      }
+    }
+  } else if (req.kind === 'opening_briefing') {
     const k = load(req.nextPath);
     const b = openingBriefing(k, {
       workingState: ws && Array.isArray(ws.items) ? ws : emptyWorkingState(),
@@ -189,6 +205,7 @@ class SnapshotUpdateResolver:
         self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
         self._changes_since_cache: dict[tuple[int, int, int], dict | None] = {}
         self._ws_cache: dict[int, dict | None] = {}
+        self._ws_cut_cache: dict[tuple[int, int], bool] = {}
         self._proc: subprocess.Popen | None = None
 
     @classmethod
@@ -376,6 +393,30 @@ class SnapshotUpdateResolver:
             raise EvaluationError(f'opening briefing token reconstruction failed: {err.strip()}')
         value = json.loads(raw).get('tokens')
         return value if type(value) is int else None
+
+    def validate_working_state_cut(self, revision: int, accrued: int = 0) -> bool:
+        cache_key = (revision, accrued)
+        if cache_key in self._ws_cut_cache:
+            return self._ws_cut_cache[cache_key]
+        ws_path = self._working_state_path(revision)
+        if ws_path is None:
+            self._ws_cut_cache[cache_key] = True
+            return True
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            kind='validate_ws_cut',
+            wsPath=str(ws_path),
+            accrued=accrued,
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'working-state cut validation failed: {err.strip()}')
+        valid = bool(json.loads(raw).get('valid', True))
+        self._ws_cut_cache[cache_key] = valid
+        return valid
 
 
 def parse_envelope_json(text):
@@ -696,6 +737,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     last_turn_request = None
     previous_tail = []
     previous_update_keys = []
+    pending_refused_candidates = []
     route = actor.route
 
     for event in actor.events:
@@ -766,6 +808,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 staged[version_number(row['version'])] = row['operation_id']
         elif kind == 'knowledge-delivery' and row.get('outcome') == 'empty-suppressed':
             version = max(version, version_number(row['version']))
+        elif (kind == 'knowledge-delivery' and row.get('outcome') == 'refused'
+              and row.get('reason') == 'context-capacity'):
+            ver = version_number(row.get('version'))
+            if ver >= 0 and ver not in pending_refused_candidates:
+                pending_refused_candidates.append(ver)
 
         if kind != 'context-manifest' or request_id not in starts:
             continue
@@ -905,7 +952,9 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             recorded_cut_version=recorded_cut_version,
             recorded_cut_prev_version=recorded_cut_prev_version,
             recorded_cut_prev_start=recorded_cut_prev_start,
+            refused_candidate_versions=tuple(pending_refused_candidates),
         ))
+        pending_refused_candidates.clear()
         if is_recorded_cut:
             prev_recorded_cut_version = version
             prev_recorded_cut_start = removed_turns
@@ -1040,7 +1089,8 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
 
 
 def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
-               *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None):
+               *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None,
+               ws_cut_validator=None):
     cut_marks = route_cut_marks(history.route)
     if cut_marks is None or boundary.cuts_disabled:
         return original, (), None, None
@@ -1067,6 +1117,13 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
     retry_search = search_key != held_search
     covered_normal = bool(demand) and eligible >= minimum and retry_search
     uncovered_normal = tier_two and limit - start >= minimum and retry_search
+    if covered_normal or uncovered_normal or not hard_fit:
+        recorded_ws_invalid = (
+            boundary.recorded_cut.get('outcome') == 'held-back'
+            and boundary.recorded_cut.get('reason') == 'working-state-cut-invalid'
+        )
+        if recorded_ws_invalid or (ws_cut_validator is not None and not ws_cut_validator()):
+            return original, demand, search_key, ('held-back', 'working-state-cut-invalid', 0, 0)
     byte_demand = 'wire_bytes' in demand
     prior_notices = original.notices if base_notices is None else base_notices
     fresh_events = [(kind, text) for kind, text in boundary.tail_lines if kind not in RESETTABLE_NOTICE_KINDS]
@@ -1280,9 +1337,16 @@ def simulate(history, encodings, arm, calibration):
     watermark_floor = int(cut_marks['high_mark'] * PRE_CUT_WATERMARK_RATIO) if cut_marks is not None else None
     prev_recorded_version = history.boundaries[0].version if history.boundaries else -1
     prev_recorded_announced = last_cut_version
+    accrued_active_decisions = 0
+    last_ws_ordinal = history.boundaries[0].commit_ordinal if history.boundaries else 0
     for boundary in history.boundaries:
         if boundary.turn is not None:
             turns.append(boundary.turn)
+            if boundary.commit_ordinal != last_ws_ordinal:
+                accrued_active_decisions = 0
+                last_ws_ordinal = boundary.commit_ordinal
+            else:
+                accrued_active_decisions += 1
         base_notices = list(notices)
         mandatory_events = [
             (kind, text) for kind, text in boundary.tail_lines
@@ -1312,10 +1376,16 @@ def simulate(history, encodings, arm, calibration):
                     (k, t) for k, t in cand_boundary.tail_lines if k not in {'premise-degraded', 'parked-recheck'}))
                 if drop_target_premises else cand_boundary
             )
+            ws_cut_check = getattr(history.update_resolver, 'validate_working_state_cut', None)
+            ws_ord = cand_boundary.commit_ordinal if cand_boundary.commit_ordinal is not None else cand_boundary.revision
             return search_cut(
                 history, turns, cand_orig, cand_for_search, omitted, arm, demand, held_search, cut_revision,
                 base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version,
                 changes_since_resolver=getattr(history.update_resolver, 'changes_since', None),
+                ws_cut_validator=(
+                    (lambda: ws_cut_check(ws_ord, accrued_active_decisions))
+                    if callable(ws_cut_check) else None
+                ),
             )
 
         def held_view():
@@ -1363,7 +1433,49 @@ def simulate(history, encodings, arm, calibration):
 
         ws_lookup = boundary.commit_ordinal if boundary.commit_ordinal is not None else boundary.revision
         cand_uncertain = 0
-        if baseline_diverged:
+        refused_adopted = False
+        refused_cands = [
+            ver for ver in boundary.refused_candidate_versions
+            if last_delivered_version is None or ver > last_delivered_version
+        ]
+        if refused_cands:
+            for cand_ver in refused_cands:
+                if history.update_resolver is None:
+                    indeterminate_from = boundary.request_id
+                    indeterminate_reason = 'unreconstructable-refused-candidate'
+                    break
+                reconstructed = history.update_resolver(last_announced_version, cand_ver, ws_lookup)
+                if reconstructed is None:
+                    indeterminate_from = boundary.request_id
+                    indeterminate_reason = 'unreconstructable-refused-candidate'
+                    break
+                rec_parts, rec_deltas = reconstructed
+                if boundary.staged_coverage:
+                    c_ver = max((v for v in boundary.staged_coverage if v <= cand_ver), default=-1)
+                    c_cov = (c_ver, boundary.staged_coverage.get(c_ver))
+                else:
+                    c_cov = boundary.coverage
+                trial_boundary = replace(
+                    boundary, version=cand_ver, coverage=c_cov,
+                    update_parts=rec_parts, update_deltas=rec_deltas, briefing_payload=None,
+                )
+                trial_plan, trial_demand, trial_held_search, trial_event = plan_candidate(
+                    include_updates=bool(rec_parts), cand_boundary=trial_boundary)
+                cand_uncertain = max(cand_uncertain, trial_plan.uncertain_updates)
+                if fits_update_plan(trial_plan):
+                    active_boundary = trial_boundary
+                    cand_plan, cand_demand, cand_held_search, cand_event = (
+                        trial_plan, trial_demand, trial_held_search, trial_event,
+                    )
+                    update_accepted = True
+                    reconstructed_counterfactual_updates += 1
+                    refused_adopted = True
+                    break
+            if indeterminate_from is not None:
+                break
+        if refused_adopted:
+            pass
+        elif baseline_diverged:
             reconstructed = (
                 history.update_resolver(last_announced_version, boundary.version, ws_lookup)
                 if history.update_resolver is not None else None
@@ -1447,6 +1559,7 @@ def simulate(history, encodings, arm, calibration):
         applied = plan.start != start
         if applied:
             cut_revision += 1
+            accrued_active_decisions = 0
             last_cut_version = active_boundary.version
             last_delivered_version = active_boundary.version
             last_announced_version = active_boundary.version

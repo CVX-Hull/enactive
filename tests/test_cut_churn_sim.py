@@ -1356,3 +1356,91 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     )
     assert sr_empty['cuts'] == {'rescue': 1} and sr_active['cuts'] == {'rescue': 1}
     assert sr_empty['prompt_tokens']['mean'] > sr_active['prompt_tokens']['mean']
+
+    # 24. Recorded capacity-refused knowledge update candidate is replayed on counterfactual arms (and
+    # marks indeterminate when no update_resolver can reconstruct it).
+    refused_cand_trace = replace(
+        history(hard_limit=100_000),
+        boundaries=[
+            replace(boundary(), request_id='req-rc-1', version=1,
+                    turn=Turn([], (operation_id(1),), 100, []), staged_coverage={1: None}, version_arrived=False),
+            replace(boundary(), request_id='req-rc-2', version=1,
+                    turn=Turn([], (operation_id(2),), 100, []), staged_coverage={1: None, 2: operation_id(1)},
+                    version_arrived=False, refused_candidate_versions=(2,)),
+        ],
+    )
+    rc_indet = simulate(refused_cand_trace, {}, (30, 10), None)
+    assert rc_indet['comparison_status'] == 'indeterminate'
+    assert rc_indet['indeterminate_reason'] == 'unreconstructable-refused-candidate'
+    rc_calls = []
+    def rc_resolver(prev_ver, target_ver, ordinal):
+        rc_calls.append((prev_ver, target_ver))
+        return ([text_part('user', 'text', 'candidate-v2')], (dict(overflow=False, added_facts=[]),))
+    rc_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+    rc_ok = simulate(replace(refused_cand_trace, update_resolver=rc_resolver), {}, (30, 10), None)
+    assert rc_ok['comparison_status'] == 'complete'
+    assert rc_calls == [(1, 2)]
+    assert rc_ok['reconstructed_counterfactual_updates'] == 1
+
+    # 25. advanceWorkingStateCut capacity failure holds back a cut with working-state-cut-invalid.
+    with tempfile.TemporaryDirectory() as td:
+        run_dir = Path(td) / 'run'
+        actor_dir = run_dir / 'actors' / 'actor-1'
+        actor_dir.mkdir(parents=True)
+        # Construct a schema-valid 16,384-byte working-state whose cut_count/revision increment overflows 16,384 bytes.
+        refs_for = lambda item_idx: [
+            dict(
+                kind='state_key',
+                id=f'state-{item_idx}-{ref_idx}',
+                track='value',
+                stamp=dict(readings=[
+                    dict(id=f'reading-{item_idx}-{ref_idx}-{k}', digest=f'{k:064x}')
+                    for k in range(6)
+                ]),
+            )
+            for ref_idx in range(5)
+        ]
+        items = [
+            dict(
+                id=f'p{i}',
+                text=f'parked item {i}',
+                status='parked',
+                ready_when=f'ready {i}',
+                abandon_when=None,
+                parked_at_cut=0,
+                progress=dict(decisions=0, rewrites=0, cuts=0),
+                refs=refs_for(i),
+            )
+            for i in range(1, 7)
+        ]
+        # Trim refs/readings so base size sits within 1200 bytes below 16,384, then pad situation to 16,384 exactly.
+        base_ws = dict(
+            schema='player-working-state/5', cut_count=9, active_unchanged_cuts=0, revision=9, next_id=7,
+            aim=None, situation='', items=items[:5], recent_closed=[],
+        )
+        while len(json.dumps(base_ws, separators=(',', ':')).encode('utf-8')) > 16384:
+            base_ws['items'][-1]['refs'].pop()
+        pad = 16384 - len(json.dumps(base_ws, separators=(',', ':')).encode('utf-8'))
+        assert 0 <= pad <= 1200
+        base_ws['situation'] = 'x' * pad
+        assert len(json.dumps(base_ws, separators=(',', ':')).encode('utf-8')) == 16384
+        # Sanity check: 10 bytes smaller is schema-valid AND passes advanceWorkingStateCut.
+        ok_ws = {**base_ws, 'situation': 'x' * max(0, pad - 10)}
+        (actor_dir / 'working-state.json').write_text(json.dumps(ok_ws, separators=(',', ':')), encoding='utf-8')
+        ws_ok_res = SnapshotUpdateResolver.from_actor_dir(actor_dir)
+        try:
+            assert ws_ok_res.validate_working_state_cut(9, 0) is True
+        finally:
+            ws_ok_res.close()
+        (actor_dir / 'working-state.json').write_text(json.dumps(base_ws, separators=(',', ':')), encoding='utf-8')
+        ws_res = SnapshotUpdateResolver.from_actor_dir(actor_dir)
+        try:
+            assert ws_res.validate_working_state_cut(9, 0) is False
+            ws_cut_trace = replace(sr_trace, update_resolver=ws_res, boundaries=[
+                replace(b, commit_ordinal=9) for b in sr_trace.boundaries
+            ])
+            ws_cut_res = simulate(ws_cut_trace, {}, (59, 10), wm_cal)
+            assert ws_cut_res['cuts'] == {}
+            assert ws_cut_res['held_back'] == {'working-state-cut-invalid': 1}
+        finally:
+            ws_res.close()
