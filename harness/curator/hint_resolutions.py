@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from jsonschema import Draft202012Validator
 
 from harness.contracts import CURATOR_HINT_RESOLUTIONS, DELAYED_OUTCOME_QUEUE, HINT_RESOLUTION, hint_excerpt
+from harness.finish_up import sync_directory
 from harness.jsonio import canonical, strict_loads
 
 from .containers import UnsafeTree, read_tree
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 EDITORIAL = '.editorial'
 BASELINES = 'editorial-baselines'
 BASELINE_HISTORY = 'history.json'
+EDITORIAL_HISTORY_SCHEMA = 'curator-editorial-history/1'
 LEDGER = 'hint-resolutions.jsonl'
 QUEUE = 'delayed-outcomes.json'
 PROPOSALS = 'hint-resolutions.json'
@@ -135,15 +137,37 @@ def atomic_write(path: Path, text: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _valid_history_entry(row: object) -> bool:
+    if not isinstance(row, dict):
+        return False
+    action = row.get('action')
+    if action == 'commit':
+        sessions = row.get('trace_sessions')
+        return (set(row) == {'action', 'trace_sessions'}
+                and isinstance(sessions, list) and bool(sessions)
+                and all(isinstance(s, str) and bool(s) for s in sessions))
+    if action == 'rollback':
+        sid, cid = row.get('session_id'), row.get('claim_id')
+        return (set(row) == {'action', 'session_id', 'claim_id'}
+                and isinstance(sid, str) and bool(sid)
+                and (cid is None or (isinstance(cid, str) and bool(cid))))
+    return False
+
+
 def _baseline_history_rows(state: Path) -> list[dict]:
-    path = state / EDITORIAL / BASELINE_HISTORY
-    if not path.exists():
+    generation = state / EDITORIAL
+    if not generation.exists():
         return []
-    rows = strict_loads(path.read_bytes())
-    if (not isinstance(rows, list)
-            or any(not isinstance(row, dict) or row.get('action') not in ('commit', 'rollback') for row in rows)):
-        raise ValueError('Invalid editorial baseline history')
-    return rows
+    path = generation / BASELINE_HISTORY
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'Unsupported editorial generation: missing {BASELINE_HISTORY}')
+    doc = strict_loads(path.read_bytes())
+    if (not isinstance(doc, dict) or set(doc) != {'schema', 'entries'}
+            or doc.get('schema') != EDITORIAL_HISTORY_SCHEMA
+            or not isinstance(doc.get('entries'), list)
+            or any(not _valid_history_entry(row) for row in doc['entries'])):
+        raise ValueError(f'Invalid editorial baseline history (expected {EDITORIAL_HISTORY_SCHEMA})')
+    return doc['entries']
 
 
 def capture_editorial_baseline(state: Path, trace_sessions: Sequence[str]) -> None:
@@ -171,14 +195,26 @@ def capture_editorial_baseline(state: Path, trace_sessions: Sequence[str]) -> No
 def editorial_history_bytes(state: Path, *, commit_sessions: Sequence[str] = (),
                             rollback: tuple[str, str | None] | None = None) -> bytes:
     """Return canonical editorial history bytes to publish atomically inside the `.editorial/` generation."""
-    rows = _baseline_history_rows(state)
+    rows = list(_baseline_history_rows(state))
     sessions = sorted(set(commit_sessions))
     if sessions:
         rows.append(dict(action='commit', trace_sessions=sessions))
     if rollback is not None:
         session_id, claim_id = rollback
         rows.append(dict(action='rollback', session_id=session_id, claim_id=claim_id))
-    return (canonical(rows, sort_keys=True) + '\n').encode('utf-8')
+    doc = dict(schema=EDITORIAL_HISTORY_SCHEMA, entries=rows)
+    return (canonical(doc, sort_keys=True) + '\n').encode('utf-8')
+
+
+def verify_aborted_editorial_clean(state: Path, session_id: str, rolled_back_versions: set[str]) -> None:
+    """Verify `.editorial/` carries valid current history, no aborted references, and is durably synced."""
+    _baseline_history_rows(state)
+    if _editorial_references_aborted(state, session_id, rolled_back_versions):
+        raise ValueError(f'Curator recovery invalidated: editorial state references aborted session {session_id}')
+    generation = state / EDITORIAL
+    if generation.exists():
+        sync_directory(generation)
+        sync_directory(state)
 
 
 def _editorial_references_aborted(state: Path, session_id: str, rolled_back_versions: set[str]) -> bool:
@@ -246,12 +282,15 @@ def plan_aborted_editorial_rollback(state: Path, session_id: str, rolled_back_ve
 def apply_aborted_editorial_rollback(state: Path, session_id: str, action: str, baseline: dict | None, *,
                                      claim_id: str | None = None) -> None:
     """Atomically apply a preflighted editorial rollback under the repository writer lock."""
+    generation = state / EDITORIAL
     if action == 'noop':
+        if generation.exists():
+            sync_directory(generation)
+            sync_directory(state)
         return
     assert baseline is not None
     from .containers import discard_staging, write_generation
 
-    generation = state / EDITORIAL
     discard_staging(state)
     if baseline['present']:
         ledger_bytes = baseline['ledger'].encode('utf-8')

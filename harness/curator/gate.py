@@ -494,7 +494,10 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             if tagged_restore(msg)[0] is not None:
                 continue
             trace_sessions = _tagged_trace_sessions(msg)
-            if trace_sessions is not None and session_id in trace_sessions:
+            if trace_sessions is None:
+                raise KnowledgeError(
+                    f'{ver}: publication lacks required trace-sessions attribution for aborted-session recovery')
+            if session_id in trace_sessions:
                 first_aborted_num = num
                 break
         if first_aborted_num is None:
@@ -609,18 +612,68 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         return result
 
 
-def verify_recovery_tag(repo: Repository, version: str, commit: str, claim_id: str, *, status: str) -> None:
-    """Verify a previously persisted curator recovery tag and commit still exist in `repo`."""
+def verify_recovery_tag(repo: Repository, version: str, commit: str, claim_id: str, *,
+                        status: str, session_id: str) -> None:
+    """Revalidate a previously persisted curator recovery tag, live tip, and editorial generation under lock."""
     if status not in ('published', 'unchanged'):
         raise ValueError(f'Invalid curator recovery completion status: {status!r}')
-    if not isinstance(version, str) or not isinstance(commit, str) or version not in repo._tags():
-        raise ValueError(f'Curator recovery completion tag {version!r} is missing from repository')
-    if repo.tag_commit(version) != commit:
-        raise ValueError(f'Curator recovery completion tag {version!r} commit disagrees with repository')
-    if status == 'published':
-        message = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{version}')
-        if _tagged_recovery_claim(message) != claim_id:
-            raise ValueError(f'Curator recovery completion tag {version!r} does not bind claim {claim_id}')
+    repo.state.mkdir(parents=True, exist_ok=True)
+    with (repo.state / 'lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise KnowledgeError('Another curator session holds this repository') from error
+        if not isinstance(version, str) or not isinstance(commit, str) or version not in repo._tags():
+            raise ValueError(f'Curator recovery completion tag {version!r} is missing from repository')
+        if repo.tag_commit(version) != commit:
+            raise ValueError(f'Curator recovery completion tag {version!r} commit disagrees with repository')
+        if status == 'published':
+            message = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{version}')
+            if _tagged_recovery_claim(message) != claim_id:
+                raise ValueError(f'Curator recovery completion tag {version!r} does not bind claim {claim_id}')
+        snapshots, _, _, _ = _history(repo)
+        current = repo.published()
+        version_num = int(version[1:])
+        current_num = int(current[1:])
+        if current_num < version_num:
+            raise ValueError(f'Current curator version {current} precedes recovery tag {version}')
+        aborted_versions: set[str] = set()
+        for num in range(1, version_num + 1):
+            ver = f'v{num}'
+            msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
+            if tagged_restore(msg)[0] is not None:
+                continue
+            trace_sessions = _tagged_trace_sessions(msg)
+            if trace_sessions is not None and session_id in trace_sessions:
+                aborted_versions.add(ver)
+        for num in range(version_num + 1, current_num + 1):
+            ver = f'v{num}'
+            msg = _git(repo.path, 'show', '-s', '--format=%B', f'refs/tags/{ver}')
+            restored_target = tagged_restore(msg)[0]
+            if restored_target is not None:
+                if restored_target in aborted_versions:
+                    raise ValueError(
+                        f'Curator recovery invalidated: {ver} restored aborted version {restored_target}')
+                continue
+            trace_sessions = _tagged_trace_sessions(msg)
+            if trace_sessions is None:
+                raise ValueError(
+                    f'Curator recovery invalidated: {ver} lacks required trace-sessions attribution')
+            if session_id in trace_sessions:
+                raise ValueError(
+                    f'Curator recovery invalidated: {ver} attributes new publication to aborted session {session_id}')
+        session_prefix = f'{session_id}-'
+        for row in parse_records(snapshots[current]['facts.jsonl']):
+            if row.get('record') != 'fact':
+                continue
+            if row.get('published_in') in aborted_versions:
+                raise ValueError(
+                    f'Curator recovery invalidated: current {current} contains fact from aborted version '
+                    f'{row.get("published_in")}')
+            if any(isinstance(c, str) and c.startswith(session_prefix) for c in (row.get('citations') or ())):
+                raise ValueError(
+                    f'Curator recovery invalidated: current {current} cites aborted session {session_id}')
+        hint_resolutions.verify_aborted_editorial_clean(repo.state, session_id, aborted_versions)
 
 
 def main() -> None:

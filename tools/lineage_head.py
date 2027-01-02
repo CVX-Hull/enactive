@@ -556,7 +556,7 @@ class Lineage:
                     try:
                         gate.verify_recovery_tag(
                             repo, done['restored_version'], done['restored_commit'],
-                            claim['claim_id'], status=done['status'],
+                            claim['claim_id'], status=done['status'], session_id=claim['session'],
                         )
                     except KnowledgeError as exc:
                         raise ValueError(f'Curator recovery completion verification failed: {exc}') from exc
@@ -608,9 +608,7 @@ class Lineage:
         curator_cfg = live_runner.read_config(curator_cfg_path, self.runtime)
         repo = Repository(curator_cfg['knowledge_root'], curator_cfg['binding_id'])
         if 'v0' not in repo._tags():
-            if delivered.get('version') is not None:
-                raise ValueError('Curator repository is missing while frozen delivered-knowledge.json names a version')
-            return None
+            raise ValueError('Curator repository is missing required v0 tag for configured curator recovery')
         target = delivered.get('version') or 'v0'
         if not isinstance(target, str) or target not in repo._tags():
             raise ValueError(f'Pre-aborted curator version {target!r} is missing from repository')

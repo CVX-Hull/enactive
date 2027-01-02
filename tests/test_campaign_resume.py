@@ -927,7 +927,9 @@ def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, lau
     'cross-lineage-world-article', 'editorial-rollback', 'empty-editorial-baseline',
     'pre-admission-newer-version', 'large-delivered-knowledge',
     'torn-gate-journal', 'complete-unsupported-gate-row', 'crash-between-renames-after-curator',
-    'curator-done-missing-tag', 'unpublished-foreign-editorial-does-not-block',
+    'curator-done-missing-tag', 'curator-done-operator-restored-aborted',
+    'missing-repo-null-delivered', 'missing-trace-sessions-trailer', 'missing-editorial-history',
+    'unpublished-foreign-editorial-does-not-block',
     'retry-after-own-restore', 'two-successive-recoveries',
 ])
 def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path, mode):
@@ -1269,6 +1271,69 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         with pytest.raises(ValueError, match="Curator recovery completion tag 'v3' is missing"):
             resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         assert lineage.read()[0]['claim'] is not None
+        return
+    if mode == 'curator-done-operator-restored-aborted':
+        # If an operator restores aborted v2 as v4 after curator-done.json was written,
+        # retry must revalidate the live tip under lock and refuse to clear the claim.
+        orig_restore = lineage_head.Lineage._restore_aborted_userdir
+        def crash_after_archive(u, archive, snapshot, save_sha, a_sha, recorded):
+            u.rename(archive)
+            raise RuntimeError('simulated crash between renames')
+        lineage_head.Lineage._restore_aborted_userdir = staticmethod(crash_after_archive)
+        try:
+            with pytest.raises(RuntimeError, match='simulated crash between renames'):
+                resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        finally:
+            lineage_head.Lineage._restore_aborted_userdir = staticmethod(orig_restore)
+        restored = gate.restore(repo, expected_base='v3', target='v2')
+        assert restored['status'] == 'published' and restored['version'] == 'v4'
+        with pytest.raises(ValueError, match='Curator recovery invalidated'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        assert lineage.read()[0]['claim'] is not None
+        return
+    if mode == 'missing-repo-null-delivered':
+        # Even when frozen delivered-knowledge.json has version=None, a configured curator
+        # must still have its v0 repository present for recovery.
+        from harness.player.knowledge import empty as empty_delivered
+        put(run / 'delivered-knowledge.json', empty_delivered())
+        manifest_doc = json.loads((run / 'manifest.json').read_text())
+        manifest_doc['files']['delivered-knowledge.json'] = file_sha256(run / 'delivered-knowledge.json')
+        put(run / 'manifest.json', manifest_doc)
+        new_digest = file_sha256(run / 'manifest.json')
+        head_doc, _ = lineage.read()
+        head_doc['claim']['manifest_sha256'] = new_digest
+        lineage._write_head(head_doc)
+        receipt_doc = json.loads((run / 'receipt.json').read_text())
+        receipt_doc['manifest_sha256'] = new_digest
+        put(run / 'receipt.json', receipt_doc)
+        term_doc = json.loads((run / 'watch-terminal.json').read_text())
+        term_doc['manifest_sha256'] = new_digest
+        term_doc['receipt_sha256'] = file_sha256(run / 'receipt.json')
+        put(run / 'watch-terminal.json', term_doc)
+        start_doc = json.loads((run / 'watch-start.json').read_text())
+        start_doc['manifest_sha256'] = new_digest
+        put(run / 'watch-start.json', start_doc)
+        shutil.rmtree(repo.path)
+        with pytest.raises(ValueError, match='Curator repository is missing required v0 tag'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+        return
+    if mode == 'missing-trace-sessions-trailer':
+        # A non-restore publication after target without trace-sessions attribution must fail closed.
+        files = repo.snapshots()['v1']
+        repo.commit(dict(files), 'Legacy publication without trailer')
+        assert repo.published() == 'v3'
+        # Create a fresh claim whose target is v2 so v3 is inspected as an unattributed publication.
+        with pytest.raises(ValueError, match='lacks required trace-sessions attribution'):
+            gate.restore_aborted_session(repo, target='v2', session_id=aborted_session, claim_id=binding['claim_id'])
+        return
+    if mode == 'missing-editorial-history':
+        # A populated .editorial/ generation missing history.json must fail closed (S-MIGRATION).
+        from harness.curator import hint_resolutions, session as curator_session
+        q0 = hint_resolutions.read_queue(repo.state)
+        curator_session._commit_editorial(repo.state, [], q0, trace_sessions=(aborted_session,))
+        (repo.state / hint_resolutions.EDITORIAL / hint_resolutions.BASELINE_HISTORY).unlink()
+        with pytest.raises(ValueError, match='Unsupported editorial generation: missing history.json'):
+            resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
         return
     if mode == 'unpublished-foreign-editorial-does-not-block':
         # If a foreign session fails during _commit_editorial before atomic generation publish,
