@@ -27,7 +27,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--run', type=Path, help='the live run directory to evaluate incrementally')
     parser.add_argument('--recorded-page', action='store_true', help='serve the recorded spectator at /recorded/ without --run')
-    parser.add_argument('--root', type=Path, required=True, help='evaluation record root, e.g. .runtime/evaluations')
+    parser.add_argument('--root', type=Path, required=True, help='evaluation record root, e.g. .runtime/state/evaluations')
     parser.add_argument('--runs', type=Path, action='append', default=[], help='a directory of archived run directories')
     parser.add_argument('--binding', default=DEFAULT_BINDING, choices=sorted(BINDINGS))
     parser.add_argument('--host', default='127.0.0.1')

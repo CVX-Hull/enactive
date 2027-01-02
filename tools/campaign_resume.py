@@ -31,7 +31,7 @@ from harness.jsonio import canonical, file_sha256, strict_loads
 from tools.player_working_state import MAX_COMMIT_BYTES, read_board_commit
 
 ROOT = Path(__file__).resolve().parents[1]
-SESSIONS = Path('.runtime/computer-sessions')
+SESSIONS = Path('.runtime/state/computer-sessions')
 DRIVER_FILE = 'driver.json'
 ACTOR_INDEX = 'actors.jsonl'
 #: The closed `campaign-receipt/11` record the custodian writes.

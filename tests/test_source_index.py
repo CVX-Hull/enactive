@@ -32,7 +32,7 @@ ID = SESSION + '-1'
 
 def _make_closed_run(root: Path, name: str, *, session=SESSION, world='world', lineage='lineage',
                      schema='campaign-run/20', states=('retained', 'evicted', 'retained')) -> Path:
-    run = root / '.runtime' / 'computer-sessions' / name
+    run = root / '.runtime' / 'state/computer-sessions' / name
     run.mkdir(parents=True)
     atomic_sidecar(run / 'manifest.json', dict(schema=schema, session=session,
                                               labels=dict(world=world, lineage=lineage)))
@@ -207,7 +207,7 @@ def test_cli_freezes_board_and_evicted_pins_are_provenance_not_retrieval(tmp_pat
     board_bytes = serialize_working_state(board)
     prior = run / 'working-state-final.json'
     prior.write_bytes(board_bytes)
-    package = tmp_path / '.runtime' / 'computer-sessions' / 'successor'
+    package = tmp_path / '.runtime' / 'state/computer-sessions' / 'successor'
     assert main(['--package', str(package), '--root', str(tmp_path), '--world', 'world', '--lineage', 'lineage',
                  '--extra-run', str(run), '--no-sealed-evidence', '--prior-working-state', str(prior)]) == 0
     hashes = json.loads(capsys.readouterr().out)

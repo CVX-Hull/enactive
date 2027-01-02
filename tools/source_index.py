@@ -217,7 +217,7 @@ def _sealed_file(path: Path, seal) -> str:
 
 def resolve_sealed_run(root: Path, live: Path, session: str):
     """Find the verified sealed copy by session identity after its live directory was removed."""
-    if (not live.is_relative_to(root / '.runtime/computer-sessions') or live != live.resolve()
+    if (not live.is_relative_to(root / '.runtime/state/computer-sessions') or live != live.resolve()
             or os.path.lexists(live)):
         raise SourceIndexError(f'{live}: only a deleted live session can be re-pointed')
     studies = read_index(root / 'data' / 'evidence')['studies']

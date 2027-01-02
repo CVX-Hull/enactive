@@ -20,11 +20,11 @@ def prepare(binary: Path) -> None:
 
 
 def _prepare_locked(binary: Path) -> None:
-    app = ROOT / ".runtime" / "Cataclysm.app"
+    app = ROOT / ".runtime" / "cache/Cataclysm.app"
     resources = app / "Contents" / "Resources"
     if not resources.is_dir():
         raise SystemExit("Official project-local app missing; run tools/setup.py first")
-    user = ROOT / ".runtime" / "user"
+    user = ROOT / ".runtime" / "state/user"
     config = user / "config"
     config.mkdir(parents=True, exist_ok=True)
     options_path = config / "options.json"
@@ -38,8 +38,8 @@ def _prepare_locked(binary: Path) -> None:
         else:
             existing["value"] = value
     options_path.write_text(json.dumps(options, indent=2) + "\n")
-    logs = ROOT / ".runtime" / "logs"
-    logs.mkdir(exist_ok=True)
+    logs = ROOT / ".runtime" / "ephemeral/logs"
+    logs.mkdir(parents=True, exist_ok=True)
     target = resources / "cataclysm-tiles"
     original = resources / "cataclysm-tiles.official"
     if not original.exists():

@@ -44,9 +44,9 @@ def stores(tmp_path):
 def test_seal_copies_once_excludes_non_evidence_and_verifies_with_stock_shasum(tmp_path):
     run, operator = sources(tmp_path)
     where = stores(tmp_path)
-    entry = seal('s1', [('.', run, '.runtime/x@abc1234'), ('operator', operator, '.runtime/ops')], CITED, 'test', **where)
+    entry = seal('s1', [('.', run, '.runtime/x@abc1234'), ('operator', operator, '.runtime/state/ops')], CITED, 'test', **where)
     assert entry['files'] == 5 and entry['visibility'] == 'private' and entry['availability'] == 'present'
-    assert entry['sources'] == {'.': '.runtime/x@abc1234', 'operator': '.runtime/ops'}
+    assert entry['sources'] == {'.': '.runtime/x@abc1234', 'operator': '.runtime/state/ops'}
     assert sorted(entry['excluded']) == ['.env', 'Cataclysm.app', '__pycache__', 'bridge/game.lock', 'credentials.json']
     target = where['store'] / 's1'
     assert evidence.listing(target) == ['a-first-file.sqlite3', 'bridge/admissions.json', 'computer-sessions/r 1/frame.png',

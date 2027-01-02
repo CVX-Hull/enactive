@@ -55,7 +55,7 @@ diverge, and recommend one option per open choice under the same
 Once the owner settles a design choice, close the loop following the owning procedures:
 
 1. **Worktree and documents.** Work in a dedicated worktree under
-   `.runtime/worktrees/<descriptive-name>`
+   `.runtime/ephemeral/worktrees/<descriptive-name>`
    ([environment facts](../operations/coding-agents.md#environment-facts-for-agents))
    and walk the seven-step
    [document checklist](../documentation.md#before-writing-or-changing-a-document):

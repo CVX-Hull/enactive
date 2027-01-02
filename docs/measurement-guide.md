@@ -44,8 +44,8 @@ its own frozen protocol and owner agreement, and it qualifies no live game effec
 Run these offline, read-only diagnostics on a selected session.
 
 ```sh
-.venv/bin/python -m tools.evaluate host-summary .runtime/computer-sessions/SELECTED
-.venv/bin/python -m tools.evaluate control-summary .runtime/computer-sessions/SELECTED
+.venv/bin/python -m tools.evaluate host-summary .runtime/state/computer-sessions/SELECTED
+.venv/bin/python -m tools.evaluate control-summary .runtime/state/computer-sessions/SELECTED
 ```
 
 The [evaluation contract](contracts/measurement-tools.md#diagnostics-owned-by-this-contract)

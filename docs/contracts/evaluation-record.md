@@ -95,7 +95,7 @@ name (`sources.run_name`), so the runs of two bundles never share the name `run`
 ## `evaluation-record/2`
 
 One SQLite file per run and version pair:
-`.runtime/evaluations/<session>/<core_version>-<binding_id>-<binding_version>.sqlite3`.
+`.runtime/state/evaluations/<session>/<core_version>-<binding_id>-<binding_version>.sqlite3`.
 Its `metadata.state` is `live` or `final`.
 - **Live.** The viewer may write and extend a `live` store while the run moves.
 - **Final.** `evaluate-run` writes a `final` store after the run ends, replacing a

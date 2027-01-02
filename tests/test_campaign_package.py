@@ -92,7 +92,7 @@ def _prepared_target(root):
     executable.parent.mkdir(parents=True)
     executable.write_bytes(b'game')
     prepared_userdir(root).mkdir(parents=True)
-    wrapper = root / '.runtime/Cataclysm.app/Contents/MacOS/Cataclysm.sh'
+    wrapper = root / '.runtime/cache/Cataclysm.app/Contents/MacOS/Cataclysm.sh'
     wrapper.parent.mkdir(parents=True)
     wrapper.write_text(wrapper_source(root))
     (root / 'library').write_bytes(b'library')

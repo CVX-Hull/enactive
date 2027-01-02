@@ -151,7 +151,7 @@ def check_documents(root: Path) -> list[str]:
 
 #: Each checker invocation keeps the full output of every subprocess command (except the short stdin-fed syntax
 #: checks) in its own directory here, so a failure stays diagnosable even when terminal output was truncated (#421).
-CHECK_LOGS = Path(".runtime") / "check-logs"
+CHECK_LOGS = Path(".runtime/ephemeral/checks")
 #: How long output may keep arriving after the command exits, from descendants that inherited the pipe.
 DRAIN_SECONDS = 10
 _log_directory: Path | None = None
@@ -468,7 +468,7 @@ def _structural(*, evidence_full: bool, no_cache: bool) -> str:
         raise ValueError(f"Import Linter is missing beside {sys.executable}; use the project .venv with requirements-dev.lock installed (see docs/setup.md)")
     run([sys.executable, "-m", "ruff", "check", "--config", "pyproject.toml",  # E9 covers parse errors
          "harness", "tools", "tests"])
-    cache = ["--no-cache"] if no_cache or os.environ.get("CI") else ["--cache-dir", ".runtime/import-linter"]
+    cache = ["--no-cache"] if no_cache or os.environ.get("CI") else ["--cache-dir", ".runtime/cache/import-linter"]
     run([str(import_linter), "--config", "pyproject.toml", *cache, "--no-logo"])
     node = shutil.which("node")
     if node is None:

@@ -23,7 +23,7 @@ Pause; the custodian serves no page of its own.
 3. [Freeze the package](campaign-run.md#construct-a-package) with the exact clean source,
    native, adapter and initial-config hashes, target argv, cwd and environment,
    player host argv, route, context, prompt and original limits in a fresh
-   `.runtime/computer-sessions/` directory.
+   `.runtime/state/computer-sessions/` directory.
 4. Launch only that selected package through supervision, which starts the custodian
    (`tools/campaign_run.py --run`), the gateway, keep-awake and the viewer.
 5. Open the printed gateway URL. Inspect actual images and status, including original
@@ -114,7 +114,7 @@ alone leaves live following and Pause unchanged.
 After supervisor shutdown, start the recorded viewer from the project checkout.
 
 ```sh
-.venv/bin/python -m harness.viewer --recorded-page --root .runtime/evaluations --runs .runtime/computer-sessions
+.venv/bin/python -m harness.viewer --recorded-page --root .runtime/state/evaluations --runs .runtime/state/computer-sessions
 ```
 
 Open `http://127.0.0.1:8765/recorded/`. `--root` holds evaluation databases in

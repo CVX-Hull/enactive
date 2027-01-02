@@ -16,11 +16,11 @@ import { WRITABLE_DIRECTORIES, listDir, readFile as readTool, validateSubmission
 const REPOSITORY = fileURLToPath(new URL('../../..', import.meta.url));
 
 /** The absolute path of the first interpreter that imports jsonschema: CURATOR_PYTHON, the main checkout's .venv
- * (beside the git common directory, or three levels above a worktree under .runtime/worktrees/), then python3. */
+ * (beside the git common directory), then python3. */
 function resolvePython() {
   const commonDirectory = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
     { cwd: REPOSITORY, encoding: 'utf8' });
-  const candidates = [process.env.CURATOR_PYTHON, join(REPOSITORY, '.venv/bin/python'), join(REPOSITORY, '../../../.venv/bin/python'),
+  const candidates = [process.env.CURATOR_PYTHON, join(REPOSITORY, '.venv/bin/python'),
     commonDirectory.status === 0 ? join(dirname(commonDirectory.stdout.trim()), '.venv/bin/python') : undefined, 'python3'];
   for (const candidate of candidates.filter(Boolean)) {
     const probe = spawnSync(candidate, ['-c', 'import jsonschema, sys; print(sys.executable)'], { encoding: 'utf8' });

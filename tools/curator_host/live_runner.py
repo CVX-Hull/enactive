@@ -115,8 +115,8 @@ def read_config(path: Path, runtime: Path) -> dict:
     if not isinstance(binding_id, str) or binding_id not in BINDINGS:
         raise ConfigError(f'unknown game binding {binding_id!r}')
     knowledge = _path(data['knowledge_root'], 'knowledge_root')
-    if Path(runtime).resolve()/'knowledge' not in knowledge.parents:
-        raise ConfigError(f'knowledge_root must be inside {Path(runtime).resolve()/"knowledge"}')
+    if Path(runtime).resolve()/'state/knowledge' not in knowledge.parents:
+        raise ConfigError(f'knowledge_root must be inside {Path(runtime).resolve()/"state/knowledge"}')
     if data['arm'] not in host_runtime.ARMS:
         raise ConfigError(f'unknown arm {data["arm"]!r}; choose one of {", ".join(sorted(host_runtime.ARMS))}')
     arm = host_runtime.ARMS[data['arm']]

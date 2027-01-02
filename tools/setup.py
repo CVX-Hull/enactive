@@ -125,12 +125,13 @@ def install_app(image: Path, runtime: Path) -> None:
 
 
 def _install_app_locked(image: Path, runtime: Path) -> None:
-    target = runtime / "Cataclysm.app"
+    target = runtime / "cache/Cataclysm.app"
+    target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         raise ValueError(f"App already exists: {target}; refusing to replace a possibly running app")
     with tempfile.TemporaryDirectory(prefix="cdda-player-mount-", dir="/tmp") as mount:
         attached = False
-        staged = runtime / "Cataclysm.app.partial"
+        staged = runtime / "cache/Cataclysm.app.partial"
         if staged.exists():
             raise ValueError(f"Remove incomplete app copy before retrying: {staged}")
         try:
@@ -160,7 +161,7 @@ def build_command(value: dict, jobs: int) -> list[str]:
 
 def prepare_build(value: dict, runtime: Path) -> None:
     workspace = Path(value["workspace"])
-    resources = runtime / "Cataclysm.app/Contents/Resources"
+    resources = runtime / "cache/Cataclysm.app/Contents/Resources"
     for name in ("SDL2", "SDL2_image", "SDL2_ttf", "SDL2_mixer"):
         if not (resources / f"{name}.framework/Headers").is_dir():
             raise ValueError(f"Missing bundled {name} framework; install official app with --app")
@@ -203,11 +204,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--jobs must be between 1 and 64")
     pin = json.loads((ROOT / "native/upstream.json").read_text())
     runtime = ROOT / ".runtime"
-    downloads = runtime / "downloads"
-    manifest = runtime / "build-manifest.json"
+    downloads = runtime / "cache/downloads"
+    manifest = runtime / "state/build-manifest.json"
     if not any((args.download, args.extract, args.app, args.venv, args.build, args.install)):
         print(f"Pinned CDDA {pin['release']}; Python {platform.python_version()}")
-        print(f"Official app: {'present' if (runtime / 'Cataclysm.app').exists() else 'missing'}")
+        print(f"Official app: {'present' if (runtime / 'cache/Cataclysm.app').exists() else 'missing'}")
         print(f"Build manifest: {manifest if manifest.exists() else 'missing'}")
         print("Use --help for explicit stages; see docs/setup.md")
         return 0

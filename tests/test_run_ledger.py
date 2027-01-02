@@ -452,11 +452,11 @@ def test_campaign_package_and_ledger_share_bounded_package_name_rule(tmp_path):
     assert not PACKAGE_NAME.fullmatch('bad name')
     assert STUDY.fullmatch('a' * 80) and not STUDY.fullmatch('a' * 81)
     for bad_name in ('-bad', 'run'):
-        bad_dir = tmp_path / '.runtime' / 'computer-sessions' / bad_name
+        bad_dir = tmp_path / '.runtime' / 'state/computer-sessions' / bad_name
         bad_dir.mkdir(parents=True)
         with pytest.raises(ControlError, match='Package directory name'):
             freeze_manifest(bad_dir, {}, {}, root=tmp_path)
-    assert run_name(tmp_path / '.runtime' / 'computer-sessions' / 'run') == 'run'
+    assert run_name(tmp_path / '.runtime' / 'state/computer-sessions' / 'run') == 'run'
     assert run_name(tmp_path / '.runtime' / 'evidence' / 'computer-sessions' / 'run') == 'computer-sessions'
 
 

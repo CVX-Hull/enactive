@@ -184,7 +184,7 @@ class Ledger:
 
     @staticmethod
     def path_for(runtime: Path, authorization_id: str) -> Path:
-        return Path(runtime).absolute() / 'spend-authorizations' / identifier(authorization_id) / 'ledger.sqlite3'
+        return Path(runtime).absolute() / 'state/spend-authorizations' / identifier(authorization_id) / 'ledger.sqlite3'
 
     @classmethod
     def create(cls, lineage_key, limit_usd, finish_reserve_usd, expires_at, *, path: Path,

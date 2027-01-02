@@ -50,7 +50,7 @@ version and approval mode are unknown. [App evidence](../acceptance/2026-11-19-a
 | --- | --- | --- | --- |
 | Delegate with clean context | Start the named role with `fork_turns=none`. | Start the named role as a fresh agent. | Give the sub-agent the whole brief as its first message. For a clean review, use the route under [delegation roles](#delegation-roles). |
 | Choose the delegate for the task | Run the [delegate call](#starting-a-delegate-on-any-coding-agent) from the lead's shell. | Run the delegate call from the lead's shell for any of the three hosts. | Run the delegate call from the lead's shell for any of the three hosts. |
-| Keep one writer per checkout | Create the worker's worktree under `.runtime/worktrees/<leaf>` and name it in the brief. | Use `isolation: worktree` or a worktree the lead creates. | Create a worktree for the worker and name its owned paths in the brief. |
+| Keep one writer per checkout | Create the worker's worktree under `.runtime/ephemeral/worktrees/<leaf>` and name it in the brief. | Use `isolation: worktree` or a worktree the lead creates. | Create a worktree for the worker and name its owned paths in the brief. |
 | Verify a delegated result from files and tests | Inspect the diff and verify the check under S-AGENT. | Inspect the diff and verify the check under S-AGENT. | Inspect the diff, verify the check under S-AGENT and verify each quoted passage against its file. The lead taking over or merging checks the session's report against the files. |
 | Commit before review | Commit through the hook in the worktree and give the reviewer that commit. | Commit through the hook in the worktree and give the reviewer that commit. | Commit through the hook in the worktree and give the reviewer that commit. |
 | Wait on CI | Watch in the waiting turn. | Start the watch in the background. | Watch in the waiting turn. The app and CLI have different [merge permissions](#waiting-on-ci). |
@@ -222,7 +222,7 @@ locator commands; keep headless Antigravity briefs no-shell unless re-verified.
   worker, `--owned-paths` names the worktree-relative paths it may change and any path
   outside them (including in intermediate commits) is unexpected. The check is not
   adversarial and never reverts: it ignores gitignored paths (such as `.runtime/`,
-  `.cache/` and `.venv/`), skips non-Git directories, and attributes any concurrent edit
+  `.runtime/cache/` and `.venv/`), skips non-Git directories, and attributes any concurrent edit
   made in the same checkout during the run. The lead reads `changed_paths` and `reply.md`
   and decides. Cost: under 0.1 s of git per delegation.
 - **Refusals.** When a run fails (non-zero exit or an exit-0 structured error such as
@@ -276,13 +276,13 @@ locator commands; keep headless Antigravity briefs no-shell unless re-verified.
   checkout's `.venv` or the main checkout's. Run the fast check explicitly
   when the hook is absent or the relevant inputs differ. Never bypass it.
 - **Worktrees** are project-local and git-ignored. The lead creates one under
-  `.runtime/worktrees/<leaf>`; Claude Code's worktree isolation creates its own under
+  `.runtime/ephemeral/worktrees/<leaf>`; Claude Code's worktree isolation creates its own under
   `.claude/worktrees/`. Either is acceptable. A worktree that runs the Node, adapter,
   curator-host, or browser suites installs its own Node packages with `npm ci` at the
   three prefixes it exercises: repository root (`.`), `tools/player_host`, and
-  `tools/curator_host` (using `--userconfig /dev/null --cache "$PWD/.cache/npm" --ignore-scripts --no-audit --no-fund`;
+  `tools/curator_host` (using `--userconfig /dev/null --cache "$PWD/.runtime/cache/npm" --ignore-scripts --no-audit --no-fund`;
   [work items](../workflows/work-items.md#ready-brief-and-execution-capacity)). The
-  browser suites look for Chrome under the checkout's `.cache/puppeteer`; from a
+  browser suites look for Chrome under the checkout's `.runtime/cache/puppeteer`; from a
   worktree, set `PUPPETEER_CACHE_DIR` to the main checkout's for that command.
 - **Identity.** Commits use the repository-local identity already configured. An agent
   does not change it.

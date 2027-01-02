@@ -52,7 +52,7 @@ weaken either: once play is live, a viewer failure shows **viewer unavailable**
 
 **Launch and lifetime.**
 - The supervisor starts `python -m harness.viewer` as an **unsupervised** child on a free
-  loopback port with the live run directory and evaluation root (`.runtime/evaluations`).
+  loopback port with the live run directory and evaluation root (`.runtime/state/evaluations`).
   It can also pass completed current run directories, labelled curator draft directories, result and session files,
   and the configured runner's status file.
 - Before admission release, a viewer launch failure or failed readiness probe ends startup as

@@ -124,7 +124,7 @@ class SetupTests(unittest.TestCase):
 
     def app_fixture(self):
         runtime = self.root / ".runtime"
-        resources = runtime / "Cataclysm.app/Contents/Resources"
+        resources = runtime / "cache/Cataclysm.app/Contents/Resources"
         resources.mkdir(parents=True)
         (resources.parent / "MacOS").mkdir()
         (resources / "cataclysm-tiles").write_bytes(b"official")
@@ -133,7 +133,7 @@ class SetupTests(unittest.TestCase):
         return runtime, resources, binary
 
     def hold_game_lock(self, runtime):
-        bridge = runtime / "bridge"
+        bridge = runtime / "state/bridge"
         bridge.mkdir(parents=True, exist_ok=True)
         lock = (bridge / "game.lock").open("a+")
         self.addCleanup(lock.close)
@@ -142,12 +142,12 @@ class SetupTests(unittest.TestCase):
 
     def test_prepare_preserves_saves_other_options_and_original_binary(self):
         runtime, resources, binary = self.app_fixture()
-        config = runtime / "user/config"
+        config = runtime / "state/user/config"
         config.mkdir(parents=True)
         options = [{"name": "ENABLE_MOUSE", "value": "false", "info": "keep"},
                    {"name": "CUSTOM", "value": "authentic"}]
         (config / "options.json").write_text(json.dumps(options))
-        save = runtime / "user/save/character.sav"
+        save = runtime / "state/user/save/character.sav"
         save.parent.mkdir()
         save.write_bytes(b"existing authentic save")
         with patch.object(prepare_game, "ROOT", self.root), \
@@ -163,7 +163,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(save.read_bytes(), b"existing authentic save")
         self.assertEqual((resources / "cataclysm-tiles.official").read_bytes(), b"official")
         self.assertEqual((resources / "cataclysm-tiles").read_bytes(), b"built")
-        self.assertEqual(sorted(path.name for path in (runtime / "bridge").iterdir()), ["game.lock"])
+        self.assertEqual(sorted(path.name for path in (runtime / "state/bridge").iterdir()), ["game.lock"])
         wrapper = resources.parent / "MacOS/Cataclysm.sh"
         self.assertEqual(wrapper.read_text(), wrapper_source(self.root))
         self.assertTrue(wrapper.stat().st_mode & 0o111)
@@ -196,10 +196,10 @@ class SetupTests(unittest.TestCase):
         self.assertIn('export DYLD_INSERT_LIBRARIES="$ENACTIVE_COMPUTER_LIBRARY"', script)
         self.assertIn('export DYLD_LIBRARY_PATH="$PWD" DYLD_FRAMEWORK_PATH="$PWD"', script)
         self.assertIn("SDL_MAC_BACKGROUND_APP=1 SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN=1", script)
-        self.assertIn(str(root / ".runtime/Cataclysm.app/Contents/Resources"), script)
-        self.assertIn(str(root / ".runtime/user") + "/", script)
-        self.assertIn(str(root / ".runtime/logs/game.log"), script)
-        mkdir = f"mkdir -p {shlex.quote(str(root.resolve() / '.runtime/logs'))}\n"
+        self.assertIn(str(root / ".runtime/cache/Cataclysm.app/Contents/Resources"), script)
+        self.assertIn(str(root / ".runtime/state/user") + "/", script)
+        self.assertIn(str(root / ".runtime/ephemeral/logs/game.log"), script)
+        mkdir = f"mkdir -p {shlex.quote(str(root.resolve() / '.runtime/ephemeral/logs'))}\n"
         self.assertIn(mkdir + "exec ./cataclysm-tiles", script)
         result = subprocess.run(["/bin/sh", "-n"], input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -211,7 +211,7 @@ class SetupTests(unittest.TestCase):
             "macos_url": "app", "macos_sha256": "app-pin"}))
         runtime = self.root / ".runtime"
         runtime.mkdir()
-        manifest = runtime / "build-manifest.json"
+        manifest = runtime / "state/build-manifest.json"
         setup.write_manifest(manifest, {"schema_version": 1})
         for flag in ("--build", "--install"):
             with self.subTest(flag=flag), patch.object(setup, "ROOT", self.root), \
@@ -251,7 +251,7 @@ class SetupTests(unittest.TestCase):
                 patch.object(setup, "extract_archive", side_effect=[workspace / "game/source", workspace / "headers/freetype"]), \
                 patch.object(setup.subprocess, "run") as runner:
             self.assertEqual(setup.main(["--extract"]), 0)
-        manifest = repository / ".runtime/build-manifest.json"
+        manifest = repository / ".runtime/state/build-manifest.json"
         value = json.loads(manifest.read_text())
         self.assertEqual(value["schema_version"], 2)
         self.assertEqual(value["state"], "extracted")
@@ -370,10 +370,10 @@ class SetupTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 setup.install_app(self.root / "app.dmg", self.root)
         self.assertEqual(runner.call_args_list[-1].args[0][:2], ["hdiutil", "detach"])
-        self.assertFalse((self.root / "Cataclysm.app").exists())
+        self.assertFalse((self.root / "cache/Cataclysm.app").exists())
 
     def test_existing_app_is_never_overwritten(self):
-        (self.root / "Cataclysm.app").mkdir()
+        (self.root / "cache/Cataclysm.app").mkdir(parents=True)
         with patch.object(setup.subprocess, "run") as runner:
             with self.assertRaisesRegex(ValueError, "refusing to replace"):
                 setup.install_app(self.root / "app.dmg", self.root)

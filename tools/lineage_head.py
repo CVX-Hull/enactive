@@ -232,7 +232,7 @@ class Lineage:
     def __init__(self, runtime: Path, key: str):
         self.runtime = runtime.absolute()
         self.key = _key(key)
-        self.path = self.runtime / 'lineages' / self.key
+        self.path = self.runtime / 'state/lineages' / self.key
         if self.path != self.path.resolve():
             raise ValueError('Lineage path must be canonical and symlink-free')
 

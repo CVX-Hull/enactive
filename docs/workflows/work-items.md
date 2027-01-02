@@ -201,7 +201,7 @@ Projects v2 REST endpoints). Issue reads and edits also work over REST via
 updates via `PATCH /users/CVX-Hull/projectsV2/2/items/<ITEM_ID>`.
 
 Keep one active integration slice and at most two implementation workers, each in its own
-project-local worktree (`.runtime/worktrees/<leaf>`, or where the host's worktree
+project-local worktree (`.runtime/ephemeral/worktrees/<leaf>`, or where the host's worktree
 isolation puts it: [environment facts](../operations/coding-agents.md#environment-facts-for-agents))
 and one writer per checkout, with disjoint named paths except in a matched run
 ([S-AGENT](../standards/agents.md#the-leads-duties)). A worktree installs its own npm dependencies with `npm ci` for each Node package it tests

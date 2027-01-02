@@ -61,8 +61,8 @@ record availability as removed in the evidence index for a sealed study. For uns
 evidence, use a dated `measurement` only when the diff cannot hold the evidence.
 Keep unresolved-incident journals until resolved. Routine unreferenced journals/frames
 can be pruned after 30 days, only with sessions stopped and after checking references/ownership.
-Checker logs under `.runtime/check-logs/` and spectator-suite screenshots under
-`.runtime/spectator-shots/` are routine local output and can be pruned
+Checker logs under `.runtime/ephemeral/checks/` and spectator-suite screenshots under
+`.runtime/ephemeral/spectator-shots/` are routine local output and can be pruned
 whenever no check is running; a record that relies on one quotes the relevant lines
 or seals the log with `tools.evidence seal`.
 `python -m tools.campaign_evidence package STUDY --session SESSION_STUDY [--session ...] --cited-by RECORD --note TEXT`
@@ -79,14 +79,14 @@ readable regular file fails the projection. The receipts are trial-sealed and fu
 before the real seal. Any missing, unverifiable or leaking input refuses the whole
 package; nothing is sealed and the staging directory is removed.
 
-This initial policy is manual; no scheduled deletion is installed. Current captured
+Evidence retirement is manual. There is no scheduled deletion. Current captured
 PNGs are immutable custodian-owned sources charged to the original frame/byte
 capacities. Do not rotate or delete them during a live session.
 
 Never delete saves as routine cleanup. For user-directed stale-world cleanup,
 stop the owned game/controller first, identify closed test/failed worlds and
 preserve accepted campaign saves and current reusable checkpoints. Prefer an
-ordinary project-local archive outside `.runtime/user/save/`; verify its contents
+ordinary project-local archive outside `.runtime/state/user/save/`; verify its contents
 before removing the selected active directories. Record the archive location and
 retained worlds in a dated `measurement` only when the diff cannot hold that evidence.
 Keep campaign evidence separately. Retiring a save does not renew a failed mission
@@ -109,3 +109,60 @@ Fresh source checkouts contain selected public evidence, not complete private ru
 Maintainers must distinguish unavailable evidence from a newly failed probe.
 
 [Operations index](../runbook.md).
+
+## Managing working files
+
+Run `.venv/bin/python -m tools.storage status` in the checkout for logical
+sizes and free volume space. Add `--json` for byte counts and unclassified
+top-level entries. Links count once without their targets. As on the neighboring
+SS-AI project, watch space below 75 GiB, treat less than 50 GiB as low and
+less than 25 GiB as critical. These are advisory. At low space, inspect retained
+scratch before another large render. No pressure reading authorizes deletion.
+
+### Making a film
+
+1. Write new work under the [project root](../environment.md#owned-resources).
+   Use a named directory in `.runtime/ephemeral/` for unsealed takes.
+   When a generator delivers to a host-managed location such as `.gemini`,
+   copy only the selected project files into the checkout and verify the
+   copy. Leave the host directory alone. Record origin, permissions and
+   generation settings alongside each selected input.
+2. Seal the reusable inputs together with their record using `tools.evidence`.
+   Use the existing study and member for unchanged inputs. Keep recorded speech,
+   illustrations, atlases, the recipe and non-reproducible outputs. Write down
+   required system fonts and tools. For a new edit, reference unchanged media
+   by relative path instead of packing another set of identical takes. Retain
+   required failure evidence. Regenerate optional previews and excerpts on demand.
+3. Publish a convenient name with
+   `python -m tools.storage publish assets icons/craft.jpg STUDY recipe/craft.jpg`
+   (substitute the actual study and member). For a finished export use
+   `publish releases SERIES/EPISODE/episode.mp4 STUDY release/episode.mp4`.
+   These commands check the indexed digest and install a relative symlink in
+   the main checkout, using that checkout’s index even from a worktree.
+An occupied name must already point to the same file.
+   To change a selection, check the destination and remove just that named link
+   before publishing again. Keep the selection in the delivery record.
+4. Run `python -m tools.storage verify-links` to check existing links or
+   `python -m tools.storage audit` to hash the main evidence store too.
+   A fresh clone needs the local store for an audit. The dated record identifies
+   the intended selections. Link checks alone cannot detect a missing name
+   or a switch to another valid sealed file. Prove an offline replay before
+   retiring a production workspace. See the [Day One example](../acceptance/2027-01-01-runtime-migration-1749.md).
+
+### Disposable commands
+
+Use `python -m tools.storage run NAME -- COMMAND ...` for a foreground
+command whose children finish with it. It inherits the current directory.
+Write disposable output to the supplied `ENACTIVE_JOB_DIR` or `TMPDIR`.
+Keep final outputs outside scratch. Success removes scratch immediately.
+Failure or interruption leaves the job for diagnosis. For an inspection
+window use `run --keep-success NAME -- COMMAND ...`.
+
+`python -m tools.storage gc --dry-run` lists the decisions and
+`python -m tools.storage gc` collects only inactive managed successes.
+An exclusive lock protects each active job. A missing, malformed or
+mismatched result keeps the directory. If a read-only copy blocks deletion,
+cleanup retries after restoring write access on owner-held directories
+within that scratch tree. Other permission errors are reported and the
+remaining job stays for inspection. Other working directories, unknown
+entries, assets, worktrees, caches, game state and evidence are outside GC.

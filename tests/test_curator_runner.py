@@ -183,7 +183,7 @@ def test_default_active_window_waits_for_40_settled_operations():
 def test_read_config_rejects_retired_schema_and_field(tmp_path, schema, extra, refusal):
     runtime = tmp_path / '.runtime'
     cfg = tmp_path / 'config.json'
-    cfg.write_text(json.dumps(dict(schema=schema, arm='terra', knowledge_root=str(runtime/'knowledge'/'live'), **extra)))
+    cfg.write_text(json.dumps(dict(schema=schema, arm='terra', knowledge_root=str(runtime/'state/knowledge'/'live'), **extra)))
     with pytest.raises(ConfigError, match=refusal):
         read_config(cfg, runtime)
 

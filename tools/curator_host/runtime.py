@@ -204,7 +204,7 @@ def refuse_broad_root(root: Path) -> None:
 def host_tools(extra: tuple[Path, ...] = ()) -> dict:
     """Everything the curator host process needs as sandbox tool roots, resolved."""
     if not (HOST_DIR/'node_modules').is_dir():
-        raise CuratorHostError('Install the curator host first: npm --userconfig /dev/null --cache .cache/npm ci '
+        raise CuratorHostError('Install the curator host first: npm --userconfig /dev/null --cache .runtime/cache/npm ci '
                           '--ignore-scripts --no-audit --no-fund --prefix tools/curator_host')
     node, node_roots = node_tool_roots()
     python = Path(os.path.realpath(sys.executable))
