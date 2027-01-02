@@ -33,6 +33,19 @@ from tools.eviction_prefix_replay import (  # noqa: E402
 )
 
 CUT_MARKS = {'high_mark': 60_000, 'low_mark': 20_000, 'min_free': 10}
+
+
+def route_cut_marks(route):
+    if 'context_cut' not in route:
+        return CUT_MARKS
+    cfg = route['context_cut']
+    if cfg is None:
+        return None
+    if (not isinstance(cfg, dict)
+            or any(key not in cfg or type(cfg[key]) is not int or cfg[key] < 0
+                   for key in ('high_mark', 'low_mark', 'min_free'))):
+        raise ValueError(f'unsupported route context_cut configuration: {cfg!r}')
+    return cfg
 PRE_CUT_WATERMARK_RATIO = 0.8
 BASELINE = (59, 20)
 DEFAULT_ARMS = (BASELINE, (59, 10), (30, 10))
@@ -606,6 +619,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
         elif kind == 'tool-refused':
             cid = row.get('tool_call_id')
             if cid is not None:
+                tool_results[request_id][cid].append(None)
                 seq_idx = len(ordered_results[cid])
                 ordered_results[cid].append(((), None))
                 if last_batch_seq_ids is None or last_batch_seq_ids[0] != request_id:
@@ -919,9 +933,10 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
 
 def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
                *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None):
-    high, low, minimum = (CUT_MARKS[key] for key in ('high_mark', 'low_mark', 'min_free'))
-    if boundary.cuts_disabled:
+    cut_marks = route_cut_marks(history.route)
+    if cut_marks is None or boundary.cuts_disabled:
         return original, (), None, None
+    high, low, minimum = (cut_marks[key] for key in ('high_mark', 'low_mark', 'min_free'))
     peak, block = arm
     trigger = peak - block if peak > 2 * block else peak
     growth = original.tokens - original.briefing
@@ -1136,7 +1151,8 @@ def simulate(history, encodings, arm, calibration):
     stop_reason = None
 
     threshold = history.context_reserve_tokens - history.max_tokens
-    watermark_floor = int(CUT_MARKS['high_mark'] * PRE_CUT_WATERMARK_RATIO)
+    cut_marks = route_cut_marks(history.route)
+    watermark_floor = int(cut_marks['high_mark'] * PRE_CUT_WATERMARK_RATIO) if cut_marks is not None else None
     prev_recorded_version = history.boundaries[0].version if history.boundaries else -1
     for boundary in history.boundaries:
         if boundary.turn is not None:
@@ -1319,8 +1335,9 @@ def simulate(history, encodings, arm, calibration):
             # strategic-review and recurrence-cue remain eligible after restore (host.mjs:2618-2639).
             growth = plan.tokens - plan.briefing
             watermark_eligible = (
-                not applied and not boundary.cut_restored and not next_steps.get('pre-cut-watermark')
-                and watermark_floor <= growth <= CUT_MARKS['high_mark']
+                cut_marks is not None and not applied and not boundary.cut_restored
+                and not next_steps.get('pre-cut-watermark')
+                and watermark_floor <= growth <= cut_marks['high_mark']
             )
             eligible_advisories = [
                 (kind, text) for kind, text in advisory_events

@@ -1059,3 +1059,46 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert ref_blocks[4].results[0].content == ref_items_second
     with pytest.raises(ValueError, match='ambiguous tool result binding'):
         decode_projection(ref_parts, {key: [ref_items_first, ref_items_second]}, requires_bridge=False)
+
+    # 11. Refused X, completed Y, completed X preserves operation order (Y, X) so coverage ending at Y
+    # cannot treat the turn as fully covered.
+    from tools.cut_churn_sim import Batch, cut_limits, make_turn
+    from tools.eviction_prefix_replay import Result
+    refused_x_part = dict(text_part('tool', 'tool_result_text', '{"error":"orderly-stop"}'), tool_call_id='X')
+    ok_y_part = dict(text_part('tool', 'tool_result_text', 'ok-y'), tool_call_id='Y')
+    ok_x_part = dict(text_part('tool', 'tool_result_text', 'ok-x'), tool_call_id='X')
+    batch_xyx = Batch([
+        Result(refused_x_part, [], None, 0),
+        Result(ok_y_part, [], None, 0),
+        Result(ok_x_part, [], None, 1),
+    ], None)
+    op_y = operation_id(10)
+    op_x = operation_id(11)
+    tr_xyx = {
+        'X': [None, dict(tool='computer_input', result=dict(
+            structuredContent=dict(operation_id=op_x, delivery='delivered', session='s', actor_id='a'),
+            content=[dict(type='text', text='ok-x')],
+        ))],
+        'Y': [dict(tool='computer_input', result=dict(
+            structuredContent=dict(operation_id=op_y, delivery='delivered', session='s', actor_id='a'),
+            content=[dict(type='text', text='ok-y')],
+        ))],
+    }
+    turn_xyx = make_turn([batch_xyx], {}, tr_xyx, {}, dict(session='s', actor_id='a'), {})
+    assert turn_xyx.operations == (op_y, op_x)
+    max_cov, _, _ = cut_limits([turn_xyx, Turn([], (), 10, [])], 0, op_y)
+    assert max_cov == 0
+
+    # 12. Frozen route context_cut=None disables cuts instead of applying hardcoded CUT_MARKS.
+    no_cut_history = replace(
+        prospective_history,
+        route={**prospective_history.route, 'context_cut': None},
+    )
+    no_cut_res = simulate(no_cut_history, {}, (30, 10), None)
+    assert no_cut_res['cuts'] == {}
+    bad_cut_history = replace(
+        prospective_history,
+        route={**prospective_history.route, 'context_cut': {'high_mark': -1, 'low_mark': 1, 'min_free': 1}},
+    )
+    with pytest.raises(ValueError, match='unsupported route context_cut'):
+        simulate(bad_cut_history, {}, (30, 10), None)
