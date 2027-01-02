@@ -605,56 +605,41 @@ class SnapshotUpdateResolver:
         version_re = re.compile(r'^v(0|[1-9][0-9]*)\.json$')
         opening_version: int | None = None
         opening_repo_id: str | None = None
+        from harness.player.knowledge import (
+            _coverage as valid_knowledge_coverage,
+            _valid as valid_delivered_knowledge,
+            version_number as parse_knowledge_version,
+        )
         for candidate in (directory / 'delivered-knowledge.json', run / 'delivered-knowledge.json'):
             if candidate.is_file() and not candidate.is_symlink():
                 try:
                     doc = json.loads(candidate.read_text(encoding='utf-8'))
                 except (OSError, ValueError):
                     continue
-                if isinstance(doc, dict) and doc.get('schema') == 'delivered-knowledge/7':
-                    ver = version_number(doc.get('version'))
+                if valid_delivered_knowledge(doc):
+                    ver = parse_knowledge_version(doc.get('version'))
+                    ver_key = -1 if ver is None else ver
                     if opening_version is None:
-                        opening_version = ver
+                        opening_version = ver_key
                         repo_id = doc.get('repository_id')
                         if isinstance(repo_id, str) and repo_id:
                             opening_repo_id = repo_id
-                    knowledge_files.setdefault(ver, candidate)
+                    knowledge_files.setdefault(ver_key, candidate)
         updates_path = directory / 'knowledge-updates.jsonl'
         if updates_path.is_file() and not updates_path.is_symlink():
             dir_resolved = directory.resolve()
             invalid_versions: set[int] = set()
             try:
-                lines = updates_path.read_text(encoding='utf-8').splitlines()
+                lines = updates_path.read_text(encoding='utf-8').split('\n')
             except OSError:
                 lines = []
             hex40_re = re.compile(r'^[0-9a-f]{40}\Z')
             hex64_re = re.compile(r'^[0-9a-f]{64}\Z')
-            ver_exact_re = re.compile(r'^v(?:0|[1-9][0-9]*)\Z')
-            alias_re = re.compile(r'^s(?:0[1-9]|[1-9][0-9]+)\Z')
             entry_keys = frozenset({'commit', 'coverage', 'file', 'repository_id', 'schema', 'sha256', 'version'})
-            cov_keys = frozenset({'schema', 'session', 'actor', 'last_step'})
-
-            def _valid_entry_coverage(cov) -> bool:
-                if cov is None:
-                    return True
-                if not isinstance(cov, dict) or cov.keys() != cov_keys:
-                    return False
-                if cov.get('schema') != 'curator-coverage/2':
-                    return False
-                sess = cov.get('session')
-                if not isinstance(sess, str) or not alias_re.fullmatch(sess):
-                    return False
-                act = cov.get('actor')
-                if act is not None and (not isinstance(act, str) or not act.strip()):
-                    return False
-                step = cov.get('last_step')
-                if step is not None and (type(step) is not int or step < 0 or step > (2**53 - 1)):
-                    return False
-                return True
 
             for raw_line in lines:
-                raw_line = raw_line.strip()
-                if not raw_line:
+                raw_line = raw_line.strip('\r')
+                if not raw_line.strip():
                     continue
                 try:
                     entry = json.loads(raw_line)
@@ -663,8 +648,8 @@ class SnapshotUpdateResolver:
                 if not isinstance(entry, dict) or entry.get('schema') != 'knowledge-update-entry/1':
                     continue
                 ver_str = entry.get('version')
-                ver_num = version_number(ver_str)
-                if ver_num < 0:
+                ver_num = parse_knowledge_version(ver_str)
+                if ver_num is None:
                     continue
                 rel_file = entry.get('file')
                 exp_sha = entry.get('sha256')
@@ -672,12 +657,11 @@ class SnapshotUpdateResolver:
                 exp_repo = entry.get('repository_id')
                 exp_cov = entry.get('coverage')
                 if (entry.keys() != entry_keys
-                        or not isinstance(ver_str, str) or not ver_exact_re.fullmatch(ver_str)
                         or rel_file != f'knowledge/{ver_str}.json'
                         or not isinstance(exp_sha, str) or not hex64_re.fullmatch(exp_sha)
                         or not isinstance(exp_commit, str) or not hex40_re.fullmatch(exp_commit)
                         or not isinstance(exp_repo, str) or not hex40_re.fullmatch(exp_repo)
-                        or not _valid_entry_coverage(exp_cov)):
+                        or not valid_knowledge_coverage(exp_cov)):
                     invalid_versions.add(ver_num)
                     knowledge_files.pop(ver_num, None)
                     knowledge_entries.pop(ver_num, None)
@@ -697,8 +681,7 @@ class SnapshotUpdateResolver:
                     if hashlib.sha256(raw_bytes).hexdigest() != exp_sha:
                         raise ValueError('sha256 mismatch')
                     doc = json.loads(raw_bytes.decode('utf-8'))
-                    if (not isinstance(doc, dict)
-                            or doc.get('schema') != 'delivered-knowledge/7'
+                    if (not valid_delivered_knowledge(doc)
                             or doc.get('version') != ver_str
                             or doc.get('commit') != exp_commit
                             or doc.get('repository_id') != exp_repo
@@ -2804,24 +2787,13 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
     post_cut_ws = post_cut_ws_getter() if callable(post_cut_ws_getter) else None
 
     def _call_resolver(fn, prev_v, cur_v, rev):
-        try:
-            return fn(
-                prev_v, cur_v, rev,
-                state=post_cut_ws,
-                recent_intents=boundary.recent_intents,
-                recent_read_ids=boundary.recent_read_ids,
-                issued_sources=boundary.issued_sources,
-            )
-        except TypeError:
-            try:
-                return fn(
-                    prev_v, cur_v, rev,
-                    state=post_cut_ws,
-                    recent_intents=boundary.recent_intents,
-                    recent_read_ids=boundary.recent_read_ids,
-                )
-            except TypeError:
-                return fn(prev_v, cur_v, rev)
+        return fn(
+            prev_v, cur_v, rev,
+            state=post_cut_ws,
+            recent_intents=boundary.recent_intents,
+            recent_read_ids=boundary.recent_read_ids,
+            issued_sources=boundary.issued_sources,
+        )
 
     effective_changes_since = boundary.changes_since
     effective_briefing_chars = None
@@ -3592,13 +3564,10 @@ def simulate(history, encodings, arm, calibration):
         def resolve_candidate_premises(prev_ver, target_ver):
             premise_fn = getattr(history.update_resolver, 'premise_notices', None)
             if callable(premise_fn):
-                try:
-                    return premise_fn(
-                        prev_ver, target_ver, ws_lookup,
-                        state=carried_ws_state, issued_sources=boundary.issued_sources,
-                    )
-                except TypeError:
-                    return premise_fn(prev_ver, target_ver, ws_lookup, state=carried_ws_state)
+                return premise_fn(
+                    prev_ver, target_ver, ws_lookup,
+                    state=carried_ws_state, issued_sources=boundary.issued_sources,
+                )
             board_now = carried_ws_state if carried_ws_state is not None else (
                 ws_reader_fn(ws_lookup) if callable(ws_reader_fn) else None
             )

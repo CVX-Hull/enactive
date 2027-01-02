@@ -243,7 +243,7 @@ def test_cut_trial_drops_represented_update_and_flags_uncertain_update():
         def __call__(self, prev_ver, target_ver, rev):
             return ([], ())
 
-        def changes_since(self, prev_ver, target_ver, rev):
+        def changes_since(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=(), issued_sources=()):
             assert (prev_ver, target_ver) == (1, 2)
             return dict(added_facts=[dict(id='f1', text='Fact one')])
 
@@ -1089,7 +1089,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     def fake_resolver(prev_ver, target_ver, ordinal):
         resolved_calls.append((prev_ver, target_ver, ordinal))
         return ([text_part('user', 'text', 'reconstructed update')], (dict(overflow=False, added_facts=[]),))
-    fake_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+    fake_resolver.changes_since = lambda prev_ver, target_ver, ordinal, **kw: {}
     resolved_trace = replace(
         skipped_trace,
         boundaries=[
@@ -1300,7 +1300,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         if target_ver == 2:
             return ([], ())
         return ([text_part('user', 'text', 'v1-to-v3')], (dict(overflow=False, added_facts=[]),))
-    empty_v2_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+    empty_v2_resolver.changes_since = lambda prev_ver, target_ver, ordinal, **kw: {}
     empty_v2_trace = replace(
         skipped_trace,
         boundaries=[
@@ -1456,7 +1456,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         def __call__(self, prev_ver, target_ver, ordinal):
             return ([], ())
 
-        def changes_since(self, prev_ver, target_ver, ordinal):
+        def changes_since(self, prev_ver, target_ver, ordinal, *, state=None, recent_intents=(), recent_read_ids=(), issued_sources=()):
             return {}
 
         def working_state(self, ordinal):
@@ -1503,7 +1503,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     def rc_resolver(prev_ver, target_ver, ordinal):
         rc_calls.append((prev_ver, target_ver))
         return ([text_part('user', 'text', 'candidate-v2')], (dict(overflow=False, added_facts=[]),))
-    rc_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+    rc_resolver.changes_since = lambda prev_ver, target_ver, ordinal, **kw: {}
     rc_ok = simulate(replace(refused_cand_trace, update_resolver=rc_resolver), {}, (30, 10), None)
     assert rc_ok['comparison_status'] == 'complete'
     assert rc_calls == [(1, 2)]
@@ -1577,7 +1577,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         def retain_resolver(prev_ver, target_ver, ordinal):
             retain_calls.append((prev_ver, target_ver))
             return ([text_part('user', 'text', 'v2-update')], (dict(overflow=False, added_facts=[]),))
-        retain_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+        retain_resolver.changes_since = lambda prev_ver, target_ver, ordinal, **kw: {}
         retain_trace = replace(
             history(hard_limit=20_000),
             route=dict(
@@ -1740,7 +1740,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         def sup_resolver(prev_ver, target_ver, ordinal):
             sup_calls.append((prev_ver, target_ver))
             return ([text_part('user', 'text', f'v{target_ver}-small')], (dict(overflow=False, added_facts=[]),))
-        sup_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
+        sup_resolver.changes_since = lambda prev_ver, target_ver, ordinal, **kw: {}
         sup_trace = replace(
             history(hard_limit=110_000),
             context_reserve_tokens=50_000,
@@ -2395,8 +2395,8 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         # 55. Counterfactual knowledge candidate evaluates its own premise-degraded notices before fit check.
         def cand_prem_resolver(prev_ver, target_ver, ordinal):
             return ([text_part('user', 'text', 'v2-small')], (dict(overflow=False, added_facts=[]),))
-        cand_prem_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
-        cand_prem_resolver.premise_notices = lambda prev_ver, target_ver, ordinal, *, state=None: [
+        cand_prem_resolver.changes_since = lambda prev_ver, target_ver, ordinal, **kw: {}
+        cand_prem_resolver.premise_notices = lambda prev_ver, target_ver, ordinal, *, state=None, issued_sources=(): [
             ('premise-degraded', 'Active premise degraded for p1: ' + ('d' * 10_000)),
         ]
         prem_cand_trace = replace(
@@ -2424,8 +2424,8 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         # 56. Early knowledge adoption does not re-emit the same premise-degraded notice on catch-up (already_ahead).
         def early_v2_resolver(prev_ver, target_ver, ordinal):
             return ([text_part('user', 'text', 'v2-early')], (dict(overflow=False, added_facts=[]),))
-        early_v2_resolver.changes_since = lambda prev_ver, target_ver, ordinal: {}
-        early_v2_resolver.premise_notices = lambda prev_ver, target_ver, ordinal, *, state=None: [
+        early_v2_resolver.changes_since = lambda prev_ver, target_ver, ordinal, **kw: {}
+        early_v2_resolver.premise_notices = lambda prev_ver, target_ver, ordinal, *, state=None, issued_sources=(): [
             ('premise-degraded', 'Active premise degraded for p1: fact f1: ok (a) -> retracted (b).'),
         ]
         catchup_prem_line = ('premise-degraded', 'Active premise degraded for p1: fact f1: ok (a) -> retracted (b).')
@@ -2474,10 +2474,10 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             def __call__(self, prev_ver, target_ver, rev):
                 return ([], ())
 
-            def changes_since(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=()):
+            def changes_since(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=(), issued_sources=()):
                 return {}
 
-            def cut_briefing(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=()):
+            def cut_briefing(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=(), issued_sources=()):
                 assert recent_intents == ('check roof',)
                 assert recent_read_ids == ('shelter-guide',)
                 return (200, rep_briefing)
@@ -2509,10 +2509,10 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             def __call__(self, prev_ver, target_ver, rev):
                 return ([text_part('user', 'text', 'z' * 20_000)], (dict(overflow=False, added_facts=[]),))
 
-            def changes_since(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=()):
+            def changes_since(self, prev_ver, target_ver, rev, *, state=None, recent_intents=(), recent_read_ids=(), issued_sources=()):
                 return None if target_ver == 3 else {}
 
-            def premise_notices(self, prev_ver, target_ver, rev, *, state=None):
+            def premise_notices(self, prev_ver, target_ver, rev, *, state=None, issued_sources=()):
                 return []
 
         rej_uncertain_trace = replace(
@@ -2650,7 +2650,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         k_doc = dict(
             empty_knowledge(),
             version='v1', commit='0' * 40, repository_id='1' * 40,
-            coverage=dict(schema='curator-coverage/2', session=sess_b, actor='actor-1', last_step=1),
+            coverage=dict(schema='curator-coverage/2', session='s01', actor='actor-1', last_step=1),
         )
         k_path = pin_dir / 'v1.json'
         k_path.write_text(json.dumps(k_doc), encoding='utf-8')
@@ -2742,7 +2742,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         r1_k1 = dict(
             empty_knowledge(),
             version='v1', commit='1' * 40, repository_id='2' * 40,
-            coverage=dict(schema='curator-coverage/2', session=sess_b, actor='actor-1', last_step=1),
+            coverage=dict(schema='curator-coverage/2', session='s01', actor='actor-1', last_step=1),
         )
         (r1_dir / 'delivered-knowledge.json').write_text(json.dumps(r1_k1), encoding='utf-8')
         r1_upd_text = (
@@ -3718,19 +3718,59 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert kv_ok._knowledge_path(1) == kv_kdir / 'v1.json'
         finally:
             kv_ok.close()
-        # Non-canonical file path (e.g. knowledge/./v1.json) or extra keys violate knowledge-update-entry/1
-        # (matching tools/player_host/knowledge.mjs:updateEntry) -> rejected.
+        # Non-canonical file path (e.g. knowledge/./v1.json), extra keys, malformed versions,
+        # lone-surrogate actor, and invalid delivered-knowledge/7 snapshots (even with matching digest)
+        # are all rejected cleanly without crashing, while literal U+2028 actor and integral 1.0 step pass.
         for bad_entry in (
             dict(kv_entry, file='knowledge/./v1.json'),
             dict(kv_entry, extra='unexpected'),
-            dict(kv_entry, coverage=dict(schema='curator-coverage/2', session='bad', actor='actor-1', last_step=1)),
+            dict(kv_entry, version=1),
+            dict(kv_entry, version='vabc'),
+            dict(kv_entry, version='v9007199254740992', file='knowledge/v9007199254740992.json'),
         ):
             (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(bad_entry) + '\n', encoding='utf-8')
             kv_rej = SnapshotUpdateResolver.from_actor_dir(kv_actor)
             try:
                 assert kv_rej._knowledge_path(1) is None
+                assert kv_rej._knowledge_path(9007199254740992) is None
             finally:
                 kv_rej.close()
+        # Invalid coverage matching snapshot digest (lone surrogate in actor) is rejected by row validator.
+        bad_cov_doc = dict(kv_v1, coverage=dict(schema='curator-coverage/2', session='s01', actor='\ud800', last_step=1))
+        bad_cov_bytes = json.dumps(bad_cov_doc, separators=(',', ':')).encode('utf-8')
+        (kv_kdir / 'v1.json').write_bytes(bad_cov_bytes)
+        bad_cov_entry = dict(kv_entry, sha256=sha256(bad_cov_bytes).hexdigest(), coverage=bad_cov_doc['coverage'])
+        (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(bad_cov_entry) + '\n', encoding='utf-8')
+        kv_sur = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        try:
+            assert kv_sur._knowledge_path(1) is None
+        finally:
+            kv_sur.close()
+        # Invalid delivered-knowledge/7 payload (`articles: null`) with matching digest is rejected.
+        bad_art_doc = dict(kv_v1, articles=None)
+        bad_art_bytes = json.dumps(bad_art_doc, separators=(',', ':')).encode('utf-8')
+        (kv_kdir / 'v1.json').write_bytes(bad_art_bytes)
+        bad_art_entry = dict(kv_entry, sha256=sha256(bad_art_bytes).hexdigest())
+        (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(bad_art_entry) + '\n', encoding='utf-8')
+        kv_art = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        try:
+            assert kv_art._knowledge_path(1) is None
+        finally:
+            kv_art.close()
+        # Valid coverage with literal U+2028 in actor and integral float last_step=1.0 is accepted (LF-split).
+        ok_cov_doc = dict(kv_v1, coverage=dict(schema='curator-coverage/2', session='s01', actor='actor\u2028one', last_step=1.0))
+        ok_cov_bytes = json.dumps(ok_cov_doc, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        (kv_kdir / 'v1.json').write_bytes(ok_cov_bytes)
+        ok_cov_entry = dict(kv_entry, sha256=sha256(ok_cov_bytes).hexdigest(), coverage=ok_cov_doc['coverage'])
+        (kv_actor / 'knowledge-updates.jsonl').write_text(
+            json.dumps(ok_cov_entry, ensure_ascii=False) + '\n', encoding='utf-8',
+        )
+        kv_u2028 = SnapshotUpdateResolver.from_actor_dir(kv_actor)
+        try:
+            assert kv_u2028._knowledge_path(1) == kv_kdir / 'v1.json'
+        finally:
+            kv_u2028.close()
+        (kv_kdir / 'v1.json').write_bytes(kv_v1_bytes)
         (kv_actor / 'knowledge-updates.jsonl').write_text(json.dumps(kv_entry) + '\n', encoding='utf-8')
         # Substituting v1.json bytes breaks sha256 verification -> snapshot rejected (returns None).
         kv_v1_tampered = dict(kv_v1, commit='4' * 40)
