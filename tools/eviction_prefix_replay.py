@@ -793,7 +793,12 @@ def transition_cost(usage, rates, warm):
     return result
 
 
-def read_actor(path, route, archive):
+PRE_DISPATCH_STOP_REASONS = frozenset({
+    'context-image-limit', 'context-capacity', 'context-projection-failed', 'body-size',
+})
+
+
+def read_actor(path, route, archive, *, allow_zero_dispatches=False):
     sealed = archive is not None
     events = tuple(iter_historical_host(path, path.parent.name, archive))
     host = events[0].fields
@@ -810,8 +815,21 @@ def read_actor(path, route, archive):
     manifests = replay_manifests(events)
     starts = indexed(events, 'request-start')
     expected = {key for key, event in starts.items() if (event.purpose or attempt_purpose(event.fields)) == 'player'}
-    if not expected or expected != manifests.keys():
+    if expected != manifests.keys():
         raise ValueError('foreground request starts and exact manifests differ')
+    if not expected:
+        pre_dispatch_stop = (
+            allow_zero_dispatches
+            and (
+                events[-1].fields.get('reason') in PRE_DISPATCH_STOP_REASONS
+                or any(
+                    ev.type == 'host-end' and ev.fields.get('reason') in PRE_DISPATCH_STOP_REASONS
+                    for ev in events
+                )
+            )
+        )
+        if not pre_dispatch_stop:
+            raise ValueError('foreground request starts and exact manifests differ')
     mcp_path = path.parent / 'mcp.json'
     mcp = read_json_file(mcp_path) if mcp_path.is_file() else None
     return ActorTrace(events, route, manifests, indexed(events, 'response-complete'), mcp=mcp)

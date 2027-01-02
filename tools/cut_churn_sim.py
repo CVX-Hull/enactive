@@ -1263,6 +1263,10 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     prev_recorded_cut_version = None
     prev_recorded_cut_start = 0
     recorded_assistant_turns = []
+    system_parts, opening_parts = [], []
+    system_tokens = 0
+    opening_briefing = 0
+    fixed_bytes = 0
     fresh_briefing = 0
     boundaries = []
     actor_header = actor.events[0].fields
@@ -1749,6 +1753,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             stop_reason=inferred_reason,
             recorded_cuts=unmatched_cuts,
         )
+    if not boundaries:
+        if assignment_chars is None:
+            assignment_chars = 0
+        if unmatched_pre_dispatch_stop is None:
+            raise ValueError('actor trace has no dispatched player requests and no recorded pre-dispatch stop')
     return History(system_parts, opening_parts, system_tokens, assignment_chars, opening_briefing,
                    fixed_bytes, model['contextWindow'] - model['maxTokens'], route, boundaries,
                    context_reserve_tokens=route.get('context_reserve_tokens', 0),
@@ -1880,16 +1889,28 @@ def _continuity_notice_chars(boundary, end, total_turns) -> int:
     return chars(text)
 
 
+def _recorded_cut_matches(boundary, end, uncovered, *, start=None, last_cut_version=None,
+                          reuse_recorded=True) -> bool:
+    return (
+        bool(reuse_recorded)
+        and boundary.recorded_cut_preamble is not None
+        and boundary.recorded_cut_start == end
+        and boundary.recorded_cut_version == boundary.version
+        and ('covered_through_operation_id' not in boundary.recorded_cut
+             or boundary.recorded_cut['covered_through_operation_id'] == boundary.coverage[1])
+        and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered
+        and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
+        and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)
+    )
+
+
 def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_version=None,
-                 changes_since=None, briefing_chars=None, total_turns=None):
+                 changes_since=None, briefing_chars=None, total_turns=None, reuse_recorded=True):
     # Reuse the exact recorded briefing + cut marker only when the simulated cut
-    # and its prior cut state match the recorded replacement boundary and uncovered count.
-    if (boundary.recorded_cut_preamble is not None
-            and boundary.recorded_cut_start == end
-            and boundary.recorded_cut_version == boundary.version
-            and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered
-            and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
-            and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)):
+    # and its prior cut state (coverage endpoint, working state, and version baseline)
+    # match the recorded replacement boundary and uncovered count.
+    if _recorded_cut_matches(boundary, end, uncovered, start=start, last_cut_version=last_cut_version,
+                             reuse_recorded=reuse_recorded):
         return boundary.recorded_cut_preamble
     # Mirror host.mjs:2497-2499 & knowledge.mjs:654: cutUserText joins assignment, continuity block,
     # and fresh briefing with "\n\n"; marker includes any non-empty changes_since payload.
@@ -1916,7 +1937,8 @@ def cut_preamble(history, boundary, end, uncovered, *, start=None, last_cut_vers
 def search_cut(history, turns, original, boundary, held, arm, demand, held_search, cut_revision,
                *, base_notices=None, notice_steps=None, last_cut_version=None, changes_since_resolver=None,
                cut_briefing_resolver=None, cut_briefing_payload_resolver=None, post_cut_ws_getter=None,
-               ws_cut_validator=None, reuse_recorded_ws_refusal=True, drop_uncertain_updates=False):
+               ws_cut_validator=None, reuse_recorded_ws_refusal=True, reuse_recorded_cut=None,
+               drop_uncertain_updates=False):
     cut_marks = route_cut_marks(history.route)
     if cut_marks is None or boundary.cuts_disabled:
         return original, (), None, None
@@ -2003,9 +2025,13 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
     effective_briefing_tokens = (
         tokens(effective_briefing_chars) if effective_briefing_chars is not None else boundary.fresh_briefing
     )
+    can_reuse_recorded_cut = (post_cut_ws_getter is None) if reuse_recorded_cut is None else bool(reuse_recorded_cut)
     effective_briefing = (
         boundary.briefing_payload
-        if (boundary.briefing_payload is not None
+        if (can_reuse_recorded_cut
+            and boundary.briefing_payload is not None
+            and ('covered_through_operation_id' not in boundary.recorded_cut
+             or boundary.recorded_cut['covered_through_operation_id'] == boundary.coverage[1])
             and (boundary.recorded_cut_version is None or boundary.recorded_cut_version == boundary.version)
             and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version))
         else resolved_briefing_payload
@@ -2048,13 +2074,9 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
                 kept.append(notice)
         kept.extend(Notice(len(turns), part, 'plain') for part in boundary.notice_parts)
         trial_held = held if uncovered else set()
-        recorded_cut_matches = (
-            boundary.recorded_cut_preamble is not None
-            and boundary.recorded_cut_start == end
-            and boundary.recorded_cut_version == boundary.version
-            and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered
-            and (boundary.recorded_cut_prev_version is None or last_cut_version == boundary.recorded_cut_prev_version)
-            and (boundary.recorded_cut_prev_start is None or start == boundary.recorded_cut_prev_start)
+        recorded_cut_matches = _recorded_cut_matches(
+            boundary, end, uncovered, start=start, last_cut_version=last_cut_version,
+            reuse_recorded=can_reuse_recorded_cut,
         )
         cont_chars = _continuity_notice_chars(boundary, end, len(turns))
         if recorded_cut_matches:
@@ -2071,7 +2093,8 @@ def search_cut(history, turns, original, boundary, held, arm, demand, held_searc
                                     start=start, last_cut_version=last_cut_version,
                                     changes_since=effective_changes_since,
                                     briefing_chars=effective_briefing_chars,
-                                    total_turns=len(turns)),
+                                    total_turns=len(turns),
+                                    reuse_recorded=can_reuse_recorded_cut),
                        kept, trial_briefing, trial_held, arm, uncovered=uncovered)
         with_tail, trial_steps = attach_tail(history, turns, base, kept, reset_steps, fresh_events,
                                              arm=arm, held=trial_held, fresh=True,
@@ -2477,6 +2500,13 @@ def simulate(history, encodings, arm, calibration):
             else:
                 validator = None
 
+            reuse_recorded_cut = (
+                not ws_diverged
+                and not ws_unreconstructable
+                and sim_cuts_count == recorded_cuts_count
+                and (carried_ws_state is None
+                     or (callable(ws_reader_fn) and carried_ws_state == ws_reader_fn(ws_ord)))
+            )
             return search_cut(
                 history, turns, cand_orig, cand_for_search, omitted, arm, demand, held_search, cut_revision,
                 base_notices=base_notices, notice_steps=notice_steps, last_cut_version=last_cut_version,
@@ -2486,6 +2516,7 @@ def simulate(history, encodings, arm, calibration):
                 post_cut_ws_getter=lambda: ws_plan_meta['next_state'] or carried_ws_state,
                 ws_cut_validator=validator,
                 reuse_recorded_ws_refusal=not (ws_diverged or ws_unreconstructable),
+                reuse_recorded_cut=reuse_recorded_cut,
                 drop_uncertain_updates=drop_uncertain_updates,
             )
 
@@ -3115,7 +3146,7 @@ def read_path(path):
         if not route_path.exists():
             route_path = run / 'route.json'
         prompt = directory / 'prompt.txt'
-        yield (directory, read_actor(directory / 'host.jsonl', read_json_file(route_path), None),
+        yield (directory, read_actor(directory / 'host.jsonl', read_json_file(route_path), None, allow_zero_dispatches=True),
                chars(prompt.read_text()) if prompt.exists() else None)
 
 

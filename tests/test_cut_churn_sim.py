@@ -2820,3 +2820,67 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         ))
         assert '30/10 comparison is partial: sealed trace ended at a pre-dispatch stop (context-image-limit)' in partial_md
         assert 'request-2' in partial_md
+
+        # 65. cut_preamble refuses recorded_cut_preamble when coverage endpoint or working-state reuse mismatches.
+        from tools.cut_churn_sim import cut_preamble
+        rec_pre = [
+            dict(role='user', kind='text', bytes=999, sha256='recorded-brief'),
+            dict(role='user', kind='text', bytes=444, sha256='recorded-marker'),
+        ]
+        b_rec = replace(
+            pre_hist.boundaries[0],
+            version=2,
+            coverage=(2, operation_id(40)),
+            recorded_cut=dict(outcome='cut', cut_result='target', removed_turns=2, uncovered_turns=0,
+                              covered_through_operation_id=operation_id(41)),
+            recorded_cut_preamble=rec_pre,
+            recorded_cut_start=2,
+            recorded_cut_version=2,
+            recorded_cut_prev_version=1,
+            recorded_cut_prev_start=0,
+        )
+        # Mismatched coverage endpoint must NOT reuse recorded_cut_preamble.
+        cov_diff = cut_preamble(pre_hist, b_rec, 2, 0, start=0, last_cut_version=1,
+                                briefing_chars=5000, total_turns=3, reuse_recorded=True)
+        assert cov_diff != rec_pre
+        assert cov_diff[0]['bytes'] > 5000
+        # Matching coverage endpoint reuses recorded_cut_preamble when reuse_recorded=True,
+        # but refuses reuse when working-state inputs diverged (reuse_recorded=False).
+        b_rec_match = replace(b_rec, coverage=(2, operation_id(41)))
+        assert cut_preamble(pre_hist, b_rec_match, 2, 0, start=0, last_cut_version=1,
+                            briefing_chars=5000, total_turns=3, reuse_recorded=True) == rec_pre
+        ws_diff = cut_preamble(pre_hist, b_rec_match, 2, 0, start=0, last_cut_version=1,
+                               briefing_chars=5000, total_turns=3, reuse_recorded=False)
+        assert ws_diff != rec_pre
+        assert ws_diff[0]['bytes'] > 5000
+
+        # 66. Settled actor stopping for context-capacity before first dispatch yields partial 0-request result.
+        zero_dir = Path(td) / 'zero-dispatch-stop' / 'actors' / 'actor-1'
+        zero_dir.mkdir(parents=True)
+        zero_rows = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session='d' * 32,
+                 **{k: v for k, v in pre_route.items() if k != 'model'}),
+            dict(type='context-estimate', request_id='request-1', tokens=200_000, heuristic_tokens=200_000),
+            dict(type='host-end', reason='context-capacity'),
+            dict(type='settled', spent_usd='0', reason='context-capacity'),
+        ]
+        zero_host = zero_dir / 'host.jsonl'
+        zero_host.write_text(''.join(json.dumps(r) + '\n' for r in zero_rows), encoding='utf-8')
+        # Strict default read_actor still rejects zero-dispatch traces; cut_churn_sim opts in for pre-dispatch stops.
+        with pytest.raises(ValueError, match='foreground request starts and exact manifests differ'):
+            read_actor(zero_host, pre_route, None)
+        zero_actor = read_actor(zero_host, pre_route, None, allow_zero_dispatches=True)
+        zero_hist, zero_enc = reconstruct(zero_actor)
+        assert zero_hist.boundaries == []
+        assert zero_hist.unmatched_pre_dispatch_stop == dict(
+            request_ids=['request-1'], stop_reason='context-capacity', recorded_cuts={},
+        )
+        zero_res = simulate(zero_hist, zero_enc, (59, 20), wm_cal)
+        assert zero_res['requests'] == 0
+        assert zero_res['comparison_status'] == 'partial'
+        assert zero_res['pre_dispatch_stop'] == dict(stop_reason='context-capacity', request_ids=['request-1'])
+        assert zero_res['calibration']['complete'] is False
+        zero_res_30 = simulate(zero_hist, zero_enc, (30, 10), wm_cal)
+        assert zero_res_30['requests'] == 0
+        assert zero_res_30['comparison_status'] == 'partial'
+        assert zero_res_30['pre_dispatch_stop'] == dict(stop_reason='context-capacity', request_ids=['request-1'])
