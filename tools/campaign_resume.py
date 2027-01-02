@@ -211,7 +211,7 @@ def settled_closeout(driver: dict, receipt: dict) -> bool:
 
 
 def _valid_manifest_path(value: object) -> bool:
-    if type(value) is not str or not value or value.startswith('/') or '\\' in value:
+    if type(value) is not str or not value or value.startswith('/') or any(ch in value for ch in ('\x00', '\n', '\r')):
         return False
     parts = value.split('/')
     return all(part and part not in ('.', '..') for part in parts)

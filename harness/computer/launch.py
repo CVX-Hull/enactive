@@ -243,17 +243,41 @@ class OwnedTarget:
             os.link(stream.name, self.directory / 'native-process.json')
         sync_directory(self.directory)
 
+    def _stage_log_initialized(self) -> bool:
+        path = self.directory / 'bridge-stage-0.log'
+        try:
+            if path.is_symlink() or not path.is_file():
+                return False
+            with path.open('rb') as stream:
+                line = stream.readline(4096)
+        except OSError:
+            return False
+        if not line.startswith(_STAGE_PREFIX) or not line.endswith(b'\n'):
+            return False
+        try:
+            event = strict_loads(line[len(_STAGE_PREFIX):])
+        except (UnicodeDecodeError, ValueError):
+            return False
+        return (type(event) is dict and event.get('ev') == 'segment'
+                and type(event.get('sequence')) is int and event['sequence'] == 0
+                and type(event.get('dropped')) is int and event['dropped'] >= 0)
+
     def wait_target(self) -> None:
         if self.channel is None or self.process is None:
             raise ControlError('Owned target has not started')
         end=time.monotonic()+60
+        saw_window = False
         while time.monotonic()<end:
             if self.process.poll() is not None or self.channel.stopped.is_set() or self.channel.fault:
                 raise ControlError('Owned native launch exited or refused control')
             target=self.channel.target()
             if target and target['window_id']>0:
-                return
+                saw_window = True
+                if self._stage_log_initialized():
+                    return
             time.sleep(.02)
+        if saw_window:
+            raise ControlError('Owned native bridge did not initialize rotating stage log')
         raise ControlError('Owned mechanical target did not establish within original launch bound')
 
     def close(self, before_unlock: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any]:

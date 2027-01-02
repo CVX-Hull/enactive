@@ -509,6 +509,8 @@ class Lineage:
             boundary.sync_directory(self.path)
             if userdir.parent.stat().st_dev != archives.stat().st_dev:
                 raise ValueError('Prepared userdir and aborted-userdirs must share a filesystem')
+            config = self._read_config(head)
+            self._restore_aborted_curator(config, run_dir, profile, claim)
             archive = archives / claim['session']
             record_path = recoveries / f'{claim["claim_id"]}.json'
             record = dict(schema=LINEAGE_RECOVERY, lineage_key=self.key, claim_id=claim['claim_id'],
@@ -527,6 +529,68 @@ class Lineage:
                 boundary.atomic_sidecar(record_path, record_bytes, durable=True)
             self._write_head(dict(head, claim=None))
             return dict(action='recovered_aborted', **record)
+
+    def _restore_aborted_curator(self, config: dict, run_dir: Path, profile: dict, claim: dict) -> None:
+        curator = config.get('curator')
+        if curator is None:
+            return
+        curator_cfg_path = run_dir / 'curator-runner-config.json'
+        if curator_cfg_path.is_symlink() or not curator_cfg_path.is_file():
+            raise ValueError('Recovery requires the frozen curator-runner-config.json')
+        if file_sha256(curator_cfg_path) != curator.get('config_sha256'):
+            raise ValueError('Frozen curator-runner-config.json disagrees with lineage configuration')
+        delivered_path = run_dir / 'delivered-knowledge.json'
+        if delivered_path.is_symlink() or not delivered_path.is_file():
+            raise ValueError('Recovery requires the frozen delivered-knowledge.json')
+        files = profile.get('files')
+        if not isinstance(files, dict) or files.get('delivered-knowledge.json') != file_sha256(delivered_path):
+            raise ValueError('Frozen delivered-knowledge.json disagrees with recovery manifest')
+        delivered = boundary.read_json_object(delivered_path, 'delivered-knowledge/7')
+
+        from harness.curator import gate
+        from harness.curator.knowledge import KnowledgeError, Repository
+        from tools.curator_host import live_runner
+
+        curator_cfg = live_runner.read_config(curator_cfg_path, self.runtime)
+        repo = Repository(curator_cfg['knowledge_root'], curator_cfg['binding_id'])
+        if 'v0' not in repo._tags():
+            return
+        target = delivered.get('version') or 'v0'
+        if not isinstance(target, str) or target not in repo._tags():
+            raise ValueError(f'Pre-aborted curator version {target!r} is missing from repository')
+        if delivered.get('version') is not None and repo.tag_commit(target) != delivered.get('commit'):
+            raise ValueError('Curator target commit disagrees with frozen delivered-knowledge.json')
+        current = repo.published()
+        if repo.snapshot(current) == repo.snapshot(target):
+            return
+        if int(current[1:]) <= int(target[1:]):
+            raise ValueError(f'Curator repository version {current} precedes pre-aborted version {target}')
+        before_prov = repo.provenance(target)
+        after_prov = repo.provenance(current)
+        before_sessions = before_prov.get('sessions') or {}
+        after_sessions = after_prov.get('sessions') or {}
+        for session_id, meta in after_sessions.items():
+            if session_id != claim['session'] and before_sessions.get(session_id) != meta:
+                raise ValueError('Curator repository received publications from another session after parent checkpoint')
+        before_frames = before_prov.get('frames') or {}
+        after_frames = after_prov.get('frames') or {}
+        session_prefix = f'{claim["session"]}-'
+        for frame_id, meta in after_frames.items():
+            if not frame_id.startswith(session_prefix) and before_frames.get(frame_id) != meta:
+                raise ValueError('Curator repository received frames from another session after parent checkpoint')
+        lineage_label = (profile.get('labels') or {}).get('lineage')
+        target_num = int(target[1:])
+        for row in repo.records(current):
+            if int(row['published_in'][1:]) > target_num:
+                row_lineages = row.get('lineages') or []
+                if lineage_label is not None and any(lin != lineage_label for lin in row_lineages):
+                    raise ValueError('Curator repository received records for another lineage after parent checkpoint')
+        try:
+            verdict = gate.restore(repo, expected_base=current, target=target)
+        except KnowledgeError as exc:
+            raise ValueError(f'Curator rollback failed: {exc}') from exc
+        if verdict.get('status') not in ('published', 'unchanged'):
+            raise ValueError(f'Curator rollback failed: {verdict.get("diagnostics")}')
 
     @staticmethod
     def _verify_aborted_custody(run_dir, claim, gateway_port, viewer_port):

@@ -898,3 +898,144 @@ def test_verify_save_manifest_rejects_retired_file_only_inventory(tmp_path, laun
     put(run / 'receipt.json', receipt)
     with pytest.raises(ValueError, match='current save inventory format'):
         resume.read_closeout_driver(run, receipt, expected_outcome='orderly_stop', verify_save=True)
+
+
+def test_backslash_in_posix_filename_captures_and_verifies_cleanly(tmp_path, launched):
+    lineage, run = launched
+    userdir = tmp_path / 'user'
+    (userdir / 'save').mkdir(exist_ok=True)
+    (userdir / 'save' / 'world\\notes').write_bytes(b'valid posix name')
+    sealed_with_driver(run)
+    receipt = read(run / 'receipt.json')
+    resume.read_closeout_driver(run, receipt, expected_outcome='orderly_stop', verify_save=True)
+    from tools import campaign_supervision
+    class FakeChild:
+        returncode = 0
+    assert campaign_supervision._planned(receipt, FakeChild(), run) is True
+    # Retired file-only inventory is rejected by _planned before terminal publication.
+    save = run / 'save-manifest.jsonl'
+    save.write_text(json.dumps({'path': 'save/world\\notes', 'sha256': 'a' * 64, 'size': 1}, sort_keys=True) + '\n')
+    receipt['save_evidence_ref'] = dict(ref='save-manifest.jsonl', sha256=file_sha256(save))
+    assert campaign_supervision._planned(receipt, FakeChild(), run) is False
+
+
+def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_path):
+    from harness.curator import gate
+    from harness.curator.knowledge import Repository
+    from tools.curator_host import live_runner
+
+    runtime = tmp_path / '.runtime'
+    knowledge_root = runtime / 'state/knowledge/live'
+    repo = Repository(knowledge_root, 'cdda')
+    assert repo.ensure() == 'v0'
+
+    def publish(base_version, name, fact_id, text, session_id, session_name, ordinal, parent_name):
+        frame = f'{session_id}-1'
+        sub = tmp_path / 'submissions' / name
+        sub.mkdir(parents=True)
+        (sub / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version=base_version, summary=name,
+            changes=[dict(op='add_fact', fact=dict(
+                schema='curator-fact/8', record='fact', id=fact_id, statement_kind='observation',
+                text=text, scope={}, tags=['world'], links=[],
+                citations=[frame], subject='shelter',
+            ))],
+        )), encoding='utf-8')
+        verdict = gate.gate(
+            repo, sub, session_id=session_name,
+            window_frames={frame: dict(session=session_name, actor='actor-1', step=1, order=[ordinal, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session=session_name, actor='actor-1', last_step=1),
+            session_kind='admission',
+            session_labels={session_id: dict(
+                name=session_name, world='w', lineage='l', parent=parent_name,
+                session_ordinal=ordinal, context={},
+            )},
+        )
+        assert verdict['status'] == 'published', verdict
+        return verdict['version']
+
+    parent_session = 'a' * 32
+    aborted_session = 'ed' * 16
+    assert publish('v0', 's01', 'parent-fact', 'Parent clean fact', parent_session, 's01', 1, None) == 'v1'
+
+    curator_cfg_path = tmp_path / 'curator-runner-config.json'
+    curator_cfg_path.write_text(json.dumps(dict(
+        schema=live_runner.CONFIG_SCHEMA, arm='terra', knowledge_root=str(knowledge_root), binding_id='cdda',
+    )), encoding='utf-8')
+    curator_sha = file_sha256(curator_cfg_path)
+    lineage = lineage_head.Lineage(runtime, 'l-curator')
+    config_sha256 = lineage.write_config(dict(
+        config('l-curator'),
+        world='w', live_knowledge_updates=True,
+        curator=dict(config_sha256=curator_sha, drain_seconds=60),
+    ))
+    userdir = tmp_path / 'user'
+    (userdir / 'save').mkdir(parents=True)
+    (userdir / 'save/parent').write_bytes(b'clean')
+    parent_run = runtime / 'state/computer-sessions/parent'
+    parent_run.mkdir(parents=True)
+    put(parent_run / 'manifest.json', dict(schema=resume.MANIFEST_SCHEMA, session=parent_session,
+        source_commit='f' * 40, target=dict(userdir=str(userdir)), port=9999,
+        labels=dict(world='w', lineage='l'),
+        lineage=dict(key='l-curator', config_sha256=config_sha256,
+                     parent_checkpoint_sha256=None, claim_id=CLAIM)))
+    lineage.launch_start_two_phase(parent_run, session=parent_session, claim_id=CLAIM,
+                                   manifest_sha256=file_sha256(parent_run / 'manifest.json'),
+                                   viewer_port=None, source_commit='f' * 40)
+    sealed_with_driver(parent_run)
+    resume.advance_deferred_cli(parent_run, root=tmp_path)
+    binding = resume.prepare_resume(parent_run, root=tmp_path)
+
+    run = parent_run.with_name('aborted')
+    run.mkdir()
+    (run / 'curator-runner-config.json').write_bytes(curator_cfg_path.read_bytes())
+    delivered = dict(schema='delivered-knowledge/7', version='v1', commit=repo.tag_commit('v1'),
+                     repository_id='r', coverage=None, facts=[], articles=[], frame_clocks={}, history={})
+    put(run / 'delivered-knowledge.json', delivered)
+    with socket.socket() as gw:
+        gw.bind(('127.0.0.1', 0))
+        port = gw.getsockname()[1]
+    put(run / 'manifest.json', dict(schema=resume.MANIFEST_SCHEMA, session=aborted_session,
+        source_commit='f' * 40, target=dict(userdir=str(userdir)), port=port,
+        labels=dict(world='w', lineage='l'),
+        files={'delivered-knowledge.json': file_sha256(run / 'delivered-knowledge.json')},
+        lineage=binding))
+    digest = file_sha256(run / 'manifest.json')
+    lineage.launch_start_two_phase(run, session=aborted_session, claim_id=binding['claim_id'],
+                                   manifest_sha256=digest, viewer_port=None, source_commit='f' * 40)
+    (run / 'actors/actor-1').mkdir(parents=True)
+    (userdir / 'save/parent').write_bytes(b'aborted-autosave')
+    aborted_sha = resume.userdir_digest(userdir)
+    # Aborted admission publishes a world-scoped fact at v2.
+    assert publish('v1', 's02', 'aborted-fact', 'Abandoned world fact', aborted_session, 's02', 2, 's01') == 'v2'
+    assert [r['id'] for r in repo.records('v2')] == ['parent-fact', 'aborted-fact']
+
+    put(run / 'receipt.json', dict(schema=RECEIPT_SCHEMA, session=aborted_session, manifest_sha256=digest, pause=False,
+                                  save_evidence_ref=dict(ref='save-manifest.jsonl', sha256=aborted_sha),
+                                  custody=dict(native_absence_verified=True, input_authority_revoked=True,
+                                               deciding_hosts_quiescent=True)))
+    auto_pause_id = 'e' * 32
+    write_stage_segment(run / 'bridge-stage-0.log', dict(ev='segment', sequence=0, dropped=0),
+                        dict(ev='claim', id=auto_pause_id, kind='pause', rem_ms=5000, cont_ms=15000, mono_ms=1, wall_ms=1),
+                        dict(ev='shutdown', session=aborted_session, takeover=0, gen=0, dropped=0, mono_ms=1, wall_ms=2))
+    (run / 'bridge-stage-1.log').touch()
+    put(run / 'native-diagnostics.json', dict(schema='native-diagnostics/2', session=aborted_session,
+        first_fence=dict(cause='receipt_timeout', reason='Native delivery unresolved; original collection only',
+                         requested_wall=1700000000.0, requested_monotonic=10.0),
+        automatic_fence_pause_id=auto_pause_id,
+        native_cleanup=dict(native_returncode=0, native_signals=['SIGTERM'],
+                            normal_exit_zero_before_forced_signal=False,
+                            process_absent=True, group_absent=True,
+                            channel_cleanup_error=None, before_unlock_error=None),
+        native_takeover_free_through_exit=True, aborted_userdir_sha256=aborted_sha))
+    put(run / 'watch-terminal.json', dict(schema='campaign-watch-terminal/5', session=aborted_session,
+        claim_id=binding['claim_id'], manifest_sha256=digest, outcome='failed_post_actor', ended_at=20.0,
+        receipt_sha256=file_sha256(run / 'receipt.json'), receipt_ref='receipt.json',
+        pause_requested=False, reason='native timeout'))
+
+    result = resume.recover_aborted_cli(run, 'Roll back aborted admission', root=tmp_path)
+    assert result['action'] == 'recovered_aborted'
+    assert repo.published() == 'v3'
+    assert [r['id'] for r in repo.records('v3')] == ['parent-fact']
+    assert aborted_session not in repo.provenance('v3')['sessions']
+    assert (userdir / 'save/parent').read_bytes() == b'clean'

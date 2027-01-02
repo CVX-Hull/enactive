@@ -639,6 +639,10 @@ must be absent. The terminal and bound receipt must show no Pause, and the
 receipt must establish native absence, revoked input authority and quiescent
 deciding hosts. Recovery requires positive session-bound
 [native shutdown proof](../contracts/computer-control.md#computer-operations-and-custody)
+and, when the lineage configures a curator, rolls back any curator publications from
+the aborted session via `harness.curator.gate.restore` to the pre-aborted version
+bound in `delivered-knowledge.json` (refusing fail-closed if another session published
+to the repository after that version) before restoring the verified parent snapshot.
 with no Pause or physical takeover.
 
 The clean parent must have a verified userdir snapshot and a resolvable Board tip

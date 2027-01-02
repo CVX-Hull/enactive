@@ -526,7 +526,7 @@ def _planned(receipt, child, directory):
     if save_path.is_symlink() or not save_path.is_file() or file_sha256(save_path) != save['sha256']:
         return False
     try:
-        read_closeout_driver(directory, receipt)
+        read_closeout_driver(directory, receipt, verify_save=True)
     except (OSError, ValueError):
         return False
     return True

@@ -272,3 +272,35 @@ def test_custodian_closeout_preserves_automatic_fence_pause_but_operator_pause_d
     finally:
         left3.close()
         right3.close()
+
+
+@pytest.mark.parametrize('has_segment', [True, False])
+def test_wait_target_requires_current_bridge_stage_log_header(tmp_path, monkeypatch, has_segment):
+    import threading
+    from unittest.mock import MagicMock
+
+    selected = owner(tmp_path / 'run')
+    selected.process = MagicMock()
+    selected.process.poll.return_value = None
+    selected.channel = MagicMock()
+    selected.channel.stopped = threading.Event()
+    selected.channel.fault = None
+    selected.channel.target.return_value = dict(window_id=7, paused=False)
+    stage0 = selected.directory / 'bridge-stage-0.log'
+    if has_segment:
+        write_stage_segment(stage0, dict(ev='segment', sequence=0, dropped=0))
+    else:
+        stage0.write_bytes(b'')
+    clock = [0.0]
+
+    def fake_monotonic():
+        clock[0] += 35.0
+        return clock[0]
+
+    monkeypatch.setattr(launch.time, 'monotonic', fake_monotonic)
+    monkeypatch.setattr(launch.time, 'sleep', lambda _s: None)
+    if has_segment:
+        selected.wait_target()
+    else:
+        with pytest.raises(ControlError, match='rotating stage log'):
+            selected.wait_target()
