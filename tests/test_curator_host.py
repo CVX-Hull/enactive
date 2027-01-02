@@ -532,6 +532,14 @@ def test_the_frozen_prices_cover_curator_arms_and_mistral_challenger():
     assert data['source'] == 'https://openrouter.ai/api/v1/models' and data['fetched'] == '2026-11-08'
 
 
+def test_haiku_enters_the_frozen_long_prompt_tier_at_100k():
+    haiku = PRICES['anthropic/claude-haiku-5.5']
+    assert haiku.at(99_999) is haiku
+    longer = haiku.at(100_000)
+    assert (longer.input, longer.output, longer.cache_read, longer.cache_write) == (
+        Decimal('0.5'), Decimal('2.5'), Decimal('0.05'), Decimal('1'))
+
+
 @pytest.mark.parametrize('tier,field,value', [
     (None, 'input', '-1'), (None, 'output', 'NaN'), (None, 'cache_read', 'Infinity'),
     (None, 'cache_write', 'invalid'), (None, 'input', 1),

@@ -306,6 +306,47 @@ def test_mistral_route_rejects_uncovered_endpoints_tier_field_and_rates():
         player_provider_spec(wrong_rate)
 
 
+@pytest.mark.parametrize('model,tag,context,output,cost,hold', [
+    ('anthropic/claude-haiku-5.5', 'anthropic', 1_000_000, 128_000,
+     (0.1, 0.5, 0.01, 0.2), '1.04096'),
+    ('google/gemini-helium', 'google-ai-studio', 1_048_576, 65_536,
+     (1.5, 7.5, 0.075, 1.875), '2.08896'),
+    ('google/gemini-4-hydrogen', 'google-ai-studio', 1_048_576, 65_536,
+     (1.5, 7.5, 0.075, 1.875), '2.08896'),
+    ('moonshotai/kimi-k3.2-flash', 'fireworks', 1_048_576, 943_718,
+     (0.3, 1.2, 0.006, 0.3), '0.3342336'),
+])
+def test_challenger_bounds_and_request_contract(model, tag, context, output, cost, hold):
+    route = mistral_route([tag])
+    route['model'].update(id=model, contextWindow=context, maxTokens=output,
+                          cost=dict(zip(('input', 'output', 'cacheRead', 'cacheWrite'), cost)))
+    provider, _, _, routing, price = player_provider_spec(route)
+    assert provider.output_field == 'max_tokens'
+    assert 'max_tokens' in provider.fields and 'max_completion_tokens' not in provider.fields
+    assert provider.prompt_bound(model, b'{}', {}) == provider.prompt_bound_tokens == context
+    assert price.reservation(context, 16_384) == Decimal(hold)
+    assert provider.fixed_fields == {'plugins': [{'id': 'web', 'enabled': False}]}
+    assert provider.request_refusal({'service_tier': 'default'}) is None
+    assert provider.request_refusal({'service_tier': 'flex'})
+    assert provider.request_refusal({'service_tier': 'default', 'max_completion_tokens': 1})
+
+    for change in ({'order': ['uncovered']}, {'only': [tag, 'uncovered']},
+                   {'allow_fallbacks': True}, {'require_parameters': False}):
+        route['model']['compat']['openRouterRouting'] = dict(routing, **change)
+        with pytest.raises(ValueError, match='endpoint'):
+            player_provider_spec(route)
+    route['model']['compat']['openRouterRouting'] = routing
+    for key in ('maxTokens', 'contextWindow'):
+        original = route['model'][key]
+        route['model'][key] = original + 1
+        with pytest.raises(ValueError, match='token'):
+            player_provider_spec(route)
+        route['model'][key] = original
+    route['model']['cost']['cacheRead'] = 0
+    with pytest.raises(ValueError, match='rates'):
+        player_provider_spec(route)
+
+
 def test_curator_pins_both_campaign_tiers_and_rejects_a_flat_override(tmp_path):
     from tools.curator_host import live_runner, runtime
 

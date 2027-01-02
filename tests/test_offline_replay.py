@@ -412,9 +412,11 @@ def _build_image_cap_manifest(
     return manifest_path, metadata, canonical_pngs
 
 
+@pytest.mark.parametrize('schedule', ['cap_major', 'balanced'])
 @pytest.mark.parametrize('shared', [False, True])
-def test_image_cap_cold_continuations_share_affinity_only_when_enabled(tmp_path, shared):
-    path, _, _ = _build_image_cap_manifest(tmp_path, caps=[59, 30], wire_codec='none', cache_groups=['cold'])
+def test_image_cap_cold_continuations_share_affinity_only_when_enabled(tmp_path, schedule, shared):
+    path, _, _ = _build_image_cap_manifest(tmp_path, caps=[59, 30], wire_codec='none',
+                                           cache_groups=['cold', 'warm'], schedule=schedule)
     manifest = strict_loads(path.read_text())
     manifest['route']['model']['provider'] = 'openrouter'
     moment = manifest['moments'][0]
@@ -429,12 +431,32 @@ def test_image_cap_cold_continuations_share_affinity_only_when_enabled(tmp_path,
         return StandInUpstream._default_responder(payload, headers, request_path)
 
     result = run_replay(path, tmp_path / 'out', dry_run=True, standin_responder=respond)
-    assert [row['moment_id'] for row in result['results']] == ['s02-r380', 's02-r381'] * 2
-    assert all(row['http_status'] == 200 and not row['is_primer'] for row in result['results'])
-    assert len(set(affinities)) == (2 if shared else 4)
-    assert (affinities[0] == affinities[1]) is bool(shared)
-    assert (affinities[2] == affinities[3]) is bool(shared)
-    assert affinities[0] != affinities[2]
+    rows = result['results']
+    assert len(rows) == len(affinities) == 12  # 2 caps * (2 cold + 2 warm pairs * 2)
+    assert all(row['http_status'] == 200 for row in rows)
+    by_cold = {}
+    by_warm = {}
+    for row, affinity in zip(rows, affinities):
+        if row['cache_group'] == 'cold':
+            assert not row['is_primer']
+            by_cold.setdefault(row['max_context_images'], []).append(affinity)
+        else:
+            by_warm.setdefault((row['max_context_images'], row['moment_id']), []).append(
+                (row['is_primer'], affinity))
+    # Cold requests share one affinity per cap iff shared_session is True, and never across caps.
+    for cap, tokens in by_cold.items():
+        assert len(tokens) == 2
+        assert (tokens[0] == tokens[1]) is bool(shared)
+    assert set(by_cold[59]).isdisjoint(set(by_cold[30]))
+    # Warm primer + continuation always share their own isolated token, distinct from cold and other pairs.
+    cold_tokens = set(by_cold[59]) | set(by_cold[30])
+    warm_tokens = []
+    for (cap, moment_id), pair in by_warm.items():
+        assert [is_primer for is_primer, _ in pair] == [True, False]
+        assert pair[0][1] == pair[1][1]
+        assert pair[0][1] not in cold_tokens
+        warm_tokens.append(pair[0][1])
+    assert len(set(warm_tokens)) == 4
 
 
 def test_image_cap_shared_session_requires_a_boolean(tmp_path):
