@@ -241,7 +241,7 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                         if exp_refs != refs:
                             return False
                         if exp_items is None:
-                            return not combined
+                            return True
                         if not combined:
                             body = '\n'.join(i['text'] for i in exp_items if i['type'] == 'text')
                             if not body.strip():
@@ -284,17 +284,21 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                     if ok and next(run_iter, None) is None:
                         matched = chosen
                 if matched is None:
+                    solutions = []
                     def _assign(r_idx, c_idx, chosen):
+                        if len(solutions) > 1:
+                            return
                         if r_idx == len(runs):
-                            return chosen
+                            solutions.append(chosen)
+                            return
                         run = runs[r_idx]
                         for pos in range(c_idx, len(candidates) - (len(runs) - r_idx) + 1):
                             if _matches(candidates[pos], run):
-                                found = _assign(r_idx + 1, pos + 1, [*chosen, (pos, run)])
-                                if found is not None:
-                                    return found
-                        return None
-                    matched = _assign(0, 0, [])
+                                _assign(r_idx + 1, pos + 1, [*chosen, (pos, run)])
+                    _assign(0, 0, [])
+                    if len(solutions) > 1:
+                        raise ValueError(f'ambiguous tool result image assignment for {cid}')
+                    matched = solutions[0] if solutions else None
                 if matched is None:
                     raise ValueError(f'no matching tool result for {cid}')
                 for pos, run in matched:

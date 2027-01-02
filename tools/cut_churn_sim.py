@@ -351,14 +351,17 @@ def represents_update(delta, changes_since, briefing_payload):
                 if any({key: value for key, value in candidate.items() if key != 'affects_board'} == old
                        for candidate in (changes_since.get('corrections') or ())):
                     continue
-            if (bucket == 'article_changes' and row.get('change') != 'removed'
-                    and isinstance(briefing_payload, dict)
-                    and any(
+            if bucket == 'article_changes' and row.get('change') != 'removed':
+                if isinstance(briefing_payload, dict):
+                    if any(
                         lead.get('id') == row.get('id') and lead.get('title') == row.get('title')
                         and lead.get('lead') == clip_text(row.get('lead', ''), CUT_BRIEFING_SNIPPET_CHARS)
                         for lead in article_rows
-                    )):
-                continue
+                    ):
+                        continue
+                else:
+                    uncertain = True
+                    continue
             if changes_since is None:
                 uncertain = True
             else:
@@ -1298,6 +1301,12 @@ def simulate(history, encodings, arm, calibration):
                 indeterminate_reason = 'skipped-cut-version-advance'
                 break
         plan, demand, held_search, event = cand_plan, cand_demand, cand_held_search, cand_event
+        uncertain_at_boundary = max(plan.uncertain_updates, cand_uncertain)
+        uncertain_carried_updates += uncertain_at_boundary
+        if uncertain_at_boundary:
+            indeterminate_from = boundary.request_id
+            indeterminate_reason = 'missing-cut-changes-since'
+            break
         if event is not None and event[0] == 'held-back':
             edge = (event[1], active_boundary.coverage[1])
             if edge != held_edge:
@@ -1308,11 +1317,6 @@ def simulate(history, encodings, arm, calibration):
             if event is not None:
                 cut_events[boundary.request_id] = event
         applied = plan.start != start
-        uncertain_carried_updates += max(plan.uncertain_updates, cand_uncertain)
-        if plan.uncertain_updates or cand_uncertain:
-            indeterminate_from = boundary.request_id
-            indeterminate_reason = 'missing-cut-changes-since'
-            break
         if applied:
             cut_revision += 1
             last_cut_version = active_boundary.version

@@ -219,10 +219,24 @@ def test_cut_trial_drops_represented_update_and_flags_uncertain_update():
                 briefing_payload=briefing),
     ]
     uncertain_res = simulate(uncertain_trace, {}, (59, 10), None)
-    assert uncertain_res['cuts'] == {'rescue': 1}
+    assert uncertain_res['cuts'] == {}
     assert uncertain_res['uncertain_carried_updates'] == 1
     assert uncertain_res['comparison_status'] == 'indeterminate'
     assert uncertain_res['indeterminate_reason'] == 'missing-cut-changes-since'
+    # Missing replacement briefing with empty changes_since cannot prove an unmatched article_change is unrepresented.
+    assert represents_update(article_delta, {}, None) is None
+    # Calibration at an indeterminate boundary must not count a cut from that unsimulated boundary.
+    uncertain_cal = simulate(
+        replace(uncertain_trace, route=dict(
+            max_context_images=59, context_image_block=20, context_cut=CUT_MARKS,
+            model=dict(contextWindow=10_000, maxTokens=4_000,
+                       cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+        )),
+        {}, (59, 20), None,
+    )
+    assert uncertain_cal['comparison_status'] == 'indeterminate'
+    assert uncertain_cal['cuts'] == {}
+    assert uncertain_cal['calibration']['cut_errors'] == 0
 
     # Supplying changes_since via resolver lets the cut drop the represented update and complete deterministically.
     class FakeChangesResolver:
@@ -1102,3 +1116,14 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     )
     with pytest.raises(ValueError, match='unsupported route context_cut'):
         simulate(bad_cut_history, {}, (30, 10), None)
+
+    # 13. Summary-only ordered_results (exp_items=None) binds by image_refs, and ambiguous image-run assignment
+    # without ordered_results raises instead of silently picking the first candidate.
+    summary_only_ordered = {call_id: [((), None), (key[1], None)]}
+    summary_blocks, _ = decode_projection(
+        [tr, tr, IMAGE_HEADER_PART, sent_img], content,
+        requires_bridge=False, ordered_results=summary_only_ordered,
+    )
+    assert [len(r.images) for r in summary_blocks[0].results] == [0, 1]
+    with pytest.raises(ValueError, match='ambiguous tool result image assignment'):
+        decode_projection([tr, tr, IMAGE_HEADER_PART, sent_img], content, requires_bridge=False)
