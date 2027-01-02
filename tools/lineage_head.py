@@ -508,9 +508,21 @@ class Lineage:
             userdir = boundary._project_path(boundary.target_userdir(target), self.runtime.parent)
             if game_lock_path(self.runtime).is_relative_to(userdir):
                 raise ValueError('Prepared userdir contains the shared game lock')
-            for evidence in (sessions, self.path.parent):
+            config = self._read_config(head)
+            protected = [
+                sessions,
+                self.path.parent,
+                self.runtime / 'state/knowledge',
+                self.runtime / 'state/spend',
+                self.runtime / 'state/journal',
+                self.runtime / 'evidence',
+            ]
+            curator_cfg = config.get('curator') if isinstance(config, dict) else None
+            if isinstance(curator_cfg, dict) and isinstance(curator_cfg.get('knowledge_root'), str):
+                protected.append(Path(curator_cfg['knowledge_root']).resolve())
+            for evidence in protected:
                 if userdir.is_relative_to(evidence) or evidence.is_relative_to(userdir):
-                    raise ValueError('Prepared userdir overlaps session or lineage evidence')
+                    raise ValueError('Prepared userdir overlaps protected runtime state or evidence')
 
             archives = self.path / 'aborted-userdirs'
             recoveries = self.path / 'recoveries'
@@ -531,7 +543,6 @@ class Lineage:
             if recorded and boundary._bytes(record_path) != record_bytes:
                 raise ValueError('Existing lineage recovery record differs from this recovery')
             self._preflight_aborted_userdir(userdir, archive, save_sha, aborted_sha, recorded)
-            config = self._read_config(head)
             curator_target = self._prepare_aborted_curator(config, run_dir, profile)
             if recorded:
                 boundary.sync_directory(recoveries)

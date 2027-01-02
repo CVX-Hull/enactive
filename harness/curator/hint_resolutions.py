@@ -306,9 +306,20 @@ def plan_aborted_editorial_rollback(state: Path, session_id: str, rolled_back_ve
             if row.get('action') == 'rollback' and row.get('session_id') == session_id and row.get('claim_id') == claim_id:
                 last_claim_rollback = idx
     if last_claim_rollback is not None:
-        later_commits = [r for r in rows[last_claim_rollback + 1:] if r.get('action') == 'commit']
-        if later_commits:
-            raise ValueError(f'editorial state received commits after recovery rollback for claim {claim_id}')
+        later_aborted = [
+            r for r in rows[last_claim_rollback + 1:]
+            if r.get('action') == 'commit' and session_id in (r.get('trace_sessions') or ())
+        ]
+        if later_aborted:
+            raise ValueError(
+                f'editorial state received commits from aborted session {session_id} '
+                f'after recovery rollback for claim {claim_id}'
+            )
+        if _editorial_references_aborted(state, session_id, rolled_back_versions):
+            raise ValueError(
+                f'editorial state references aborted session {session_id} '
+                f'after recovery rollback for claim {claim_id}'
+            )
         return 'noop', None
     first_commit = None
     for idx, row in enumerate(rows):

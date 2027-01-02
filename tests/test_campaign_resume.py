@@ -1826,8 +1826,49 @@ def test_verify_target_rejects_userdir_overlapping_lineage_snapshot(tmp_path):
         lock=str(lock.resolve()),
     )
     initial_files = {str(exe): file_sha256(exe)}
-    with pytest.raises(ControlError, match='Prepared userdir overlaps session or lineage evidence'):
+    with pytest.raises(ControlError, match='Prepared userdir overlaps protected runtime state or evidence'):
         verify_target(target, initial_files, root=tmp_path)
+    knowledge_root = runtime / 'state' / 'knowledge' / 'custom'
+    knowledge_root.mkdir(parents=True)
+    target_k = {**target, 'argv': [str(exe), '--userdir', str(knowledge_root)], 'userdir': str(knowledge_root)}
+    with pytest.raises(ControlError, match='Prepared userdir overlaps protected runtime state or evidence'):
+        verify_target(target_k, initial_files, root=tmp_path)
+
+
+def test_editorial_rollback_retry_preserves_subsequent_clean_editorial_commits(tmp_path):
+    from harness.curator import hint_resolutions, session as curator_session
+    from harness.curator.knowledge import Repository
+
+    repo = Repository(tmp_path / 'knowledge', 'cdda')
+    repo.ensure()
+    aborted = 'aa' * 16
+    clean = 'bb' * 16
+    claim_id = 'cc' * 16
+    a_hint = dict(hint_id='1' * 32, kind='question', about=['shelter'], text='Aborted hint?', source_ids=[f'{aborted}-1'])
+    b_hint = dict(hint_id='2' * 32, kind='question', about=['shelter'], text='Clean hint?', source_ids=[f'{clean}-1'])
+    q0 = hint_resolutions.read_queue(repo.state)
+    r_a, f_a = hint_resolutions.resolve(repo, 's02', (a_hint,), [], {}, [], worlds={'1' * 32: 'w'}, active_world='w',
+                                        session_kind='admission', queue=q0)
+    q_a, _ = hint_resolutions.advance(q0, 's02', 'admission', (a_hint,), {'1' * 32: 'w'}, {}, r_a, f_a,
+                                      {f'{aborted}-1'}, active_world='w')
+    curator_session._commit_editorial(repo.state, r_a, q_a, trace_sessions=(aborted,))
+    action, baseline = hint_resolutions.plan_aborted_editorial_rollback(repo.state, aborted, set(), claim_id=claim_id)
+    assert action == 'restore'
+    hint_resolutions.apply_aborted_editorial_rollback(repo.state, aborted, action, baseline, claim_id=claim_id)
+    # Simulate crash before curator-done.json: clean session B commits editorial state without creating a Git tag.
+    q1 = hint_resolutions.read_queue(repo.state)
+    r_b, f_b = hint_resolutions.resolve(repo, 's03', (b_hint,), [], {}, [], worlds={'2' * 32: 'w'}, active_world='w',
+                                        session_kind='admission', queue=q1)
+    q_b, _ = hint_resolutions.advance(q1, 's03', 'admission', (b_hint,), {'2' * 32: 'w'}, {}, r_b, f_b,
+                                      {f'{clean}-1'}, active_world='w')
+    curator_session._commit_editorial(repo.state, r_b, q_b, trace_sessions=(clean,))
+    # Retry of recovery must treat rollback as already done ('noop') and preserve clean session B's editorial state!
+    retry_action, retry_baseline = hint_resolutions.plan_aborted_editorial_rollback(
+        repo.state, aborted, set(), claim_id=claim_id,
+    )
+    assert retry_action == 'noop' and retry_baseline is None
+    hint_resolutions.verify_aborted_editorial_clean(repo.state, aborted, set(), claim_id=claim_id)
+    assert [row['hint_id'] for row in hint_resolutions.read_queue(repo.state)['open']] == ['2' * 32]
 
 
 def test_editorial_baseline_preflight_rejects_invalid_queue_before_mutation(tmp_path):

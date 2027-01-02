@@ -94,6 +94,13 @@ def _require_launch(directory, profile, target, manifest_sha, lineage, root, adm
                 binding['parent_checkpoint_sha256'], binding['config_sha256']):
             raise ValueError('Lineage checkpoint changed before native launch')
         parent = head['checkpoint']
+        lineage_config = lineage._read_config(head)
+    curator_cfg = lineage_config.get('curator') if isinstance(lineage_config, dict) else None
+    if isinstance(curator_cfg, dict) and isinstance(curator_cfg.get('knowledge_root'), str):
+        userdir = target_userdir(target)
+        knowledge_root = Path(curator_cfg['knowledge_root']).resolve()
+        if userdir.is_relative_to(knowledge_root) or knowledge_root.is_relative_to(userdir):
+            raise ValueError('Prepared userdir overlaps configured curator knowledge root')
     if parent:
         expected = directory / EXPECTED_SAVE_MANIFEST
         save_sha = parent['save_manifest_sha256']

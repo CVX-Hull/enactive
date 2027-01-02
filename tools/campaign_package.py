@@ -212,9 +212,16 @@ def verify_target(target: object, initial_files: dict, *, root: Path | None = No
     runtime = (base / '.runtime').resolve()
     if game_lock_path(runtime).is_relative_to(userdir):
         raise ControlError('Prepared userdir contains the shared game lock')
-    for evidence in (runtime / 'state' / 'computer-sessions', runtime / 'state' / 'lineages'):
-        if userdir.is_relative_to(evidence) or evidence.is_relative_to(userdir):
-            raise ControlError('Prepared userdir overlaps session or lineage evidence')
+    for protected in (
+        runtime / 'state' / 'computer-sessions',
+        runtime / 'state' / 'lineages',
+        runtime / 'state' / 'knowledge',
+        runtime / 'state' / 'spend',
+        runtime / 'state' / 'journal',
+        runtime / 'evidence',
+    ):
+        if userdir.is_relative_to(protected) or protected.is_relative_to(userdir):
+            raise ControlError('Prepared userdir overlaps protected runtime state or evidence')
     _bind_launch(target, launched, base)
     if type(target['env']) is not dict or any(key not in TARGET_ENV or not isinstance(value, str) or len(value) > 8192
                                               for key, value in target['env'].items()):
