@@ -563,7 +563,17 @@ class Lineage:
                 or set(cleanup) != {
                     'native_returncode', 'native_signals', 'normal_exit_zero_before_forced_signal',
                     'process_absent', 'group_absent', 'channel_cleanup_error', 'before_unlock_error',
-                }
+                }):
+            raise ValueError('Recovery requires positive native shutdown proof without Pause or takeover')
+        rc = cleanup['native_returncode']
+        signals = cleanup['native_signals']
+        normal_before = cleanup['normal_exit_zero_before_forced_signal']
+        if (type(rc) is not int
+                or not isinstance(signals, list)
+                or any(type(sig) is not str or sig not in {'SIGTERM', 'SIGKILL'} for sig in signals)
+                or len(signals) != len(set(signals))
+                or type(normal_before) is not bool
+                or (normal_before and rc != 0)
                 or cleanup['process_absent'] is not True or cleanup['group_absent'] is not True
                 or cleanup['channel_cleanup_error'] is not None or cleanup['before_unlock_error'] is not None):
             raise ValueError('Recovery requires positive native shutdown proof without Pause or takeover')

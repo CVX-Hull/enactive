@@ -287,7 +287,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
             channel_cleanup_error=cleanup.get('channel_cleanup_error'),
             before_unlock_error=cleanup.get('before_unlock_error'),
         )
-        diagnostics['native_takeover_free_through_exit'] = cleanup.get('native_takeover_free_through_exit') is True
+        diagnostics['native_takeover_free_through_exit'] = owner.native_takeover_free_through_exit is True
         if 'before_unlock_error' in cleanup:
             custody['save_evidence_error'] = cleanup['before_unlock_error']
         return normal and not stopped.is_set()
@@ -339,7 +339,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
     finally:
         try:
             if runtime is not None:
-                attempt('input_fence', lambda: runtime.stop('Custodian closeout'))
+                attempt('input_fence', lambda: runtime.stop('Custodian closeout', preserve_automatic=True))
             if owner.receipt is None:
                 close_native()
             custody['input_authority_revoked'] = bool(owner.channel and owner.channel.stopped.is_set()) or custody['native_absence_verified']

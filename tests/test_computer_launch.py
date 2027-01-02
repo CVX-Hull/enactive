@@ -61,7 +61,8 @@ def test_close_requires_reaped_child_and_lossless_native_shutdown(tmp_path, monk
     if fault == 'missing-segment':
         older.unlink()
     receipt = selected.close()
-    assert receipt['native_takeover_free_through_exit'] is (fault is None)
+    assert 'native_takeover_free_through_exit' not in receipt
+    assert selected.native_takeover_free_through_exit is (fault is None)
 
 
 def test_marker_precedes_launch_and_cannot_be_reopened(tmp_path):
@@ -229,3 +230,45 @@ def test_stage_takeover_free_allows_wire_pause_claim_and_rejects_takeover(tmp_pa
         encoding='utf-8',
     )
     assert launch.stage_takeover_free_through_exit(tmp_path, session, allowed_pause_id=req_id) is False
+
+
+def test_custodian_closeout_preserves_automatic_fence_pause_but_operator_pause_does_not():
+    import socket
+    from harness.computer.channel import NativeChannel
+
+    def make_channel(cancel=lambda: None):
+        left, right = socket.socketpair()
+        channel = NativeChannel(left, 'a' * 32, 12345)
+        channel.cancel_reason = cancel
+        return channel, left, right
+
+    # 1. Automatic fence latched first, then custodian closeout wins the send lock.
+    ch, left, right = make_channel()
+    try:
+        ch._latch_stop('Native receive failed: broken pipe', cause='fault')
+        ch.stop('Custodian closeout', preserve_automatic=True)
+        pause_id = ch.automatic_fence_pause_id()
+        assert pause_id is not None and len(pause_id) == 32
+    finally:
+        left.close()
+        right.close()
+
+    # 2. Operator Pause after an automatic fence must NOT be attributed as automatic.
+    ch2, left2, right2 = make_channel()
+    try:
+        ch2._latch_stop('Native receive failed: broken pipe', cause='fault')
+        ch2.stop('Operator Pause')
+        assert ch2.automatic_fence_pause_id() is None
+    finally:
+        left2.close()
+        right2.close()
+
+    # 3. Custodian closeout when cancellation is active must NOT be attributed as automatic.
+    ch3, left3, right3 = make_channel(cancel=lambda: 'Operator Pause')
+    try:
+        ch3._latch_stop('Native receive failed: broken pipe', cause='fault')
+        ch3.stop('Custodian closeout', preserve_automatic=True)
+        assert ch3.automatic_fence_pause_id() is None
+    finally:
+        left3.close()
+        right3.close()

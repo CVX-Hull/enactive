@@ -776,6 +776,8 @@ def test_recover_aborted_refuses_unverified_state(tmp_path, aborted_successor, m
 
 @pytest.mark.parametrize('fault', ['missing-flag', 'null-flag', 'false-flag', 'missing-shutdown',
                                    'wrong-session', 'takeover', 'wrong-pause-id', 'bad-cleanup',
+                                   'null-returncode', 'dict-signals', 'str-normal-exit',
+                                   'inconsistent-normal-exit', 'list-fence-cause', 'huge-fence-timestamp',
                                    'channel-cleanup-error', 'missing-fence-timestamps', 'unknown-fence'])
 def test_receipt_timeout_requires_positive_session_bound_shutdown(tmp_path, aborted_successor, fault):
     lineage, _, run, userdir = aborted_successor
@@ -799,6 +801,19 @@ def test_receipt_timeout_requires_positive_session_bound_shutdown(tmp_path, abor
         diagnostics['automatic_fence_pause_id'] = 'f' * 32
     elif fault == 'bad-cleanup':
         diagnostics['native_cleanup']['process_absent'] = False
+    elif fault == 'null-returncode':
+        diagnostics['native_cleanup']['native_returncode'] = None
+    elif fault == 'dict-signals':
+        diagnostics['native_cleanup']['native_signals'] = {'bad': True}
+    elif fault == 'str-normal-exit':
+        diagnostics['native_cleanup']['normal_exit_zero_before_forced_signal'] = 'yes'
+    elif fault == 'inconsistent-normal-exit':
+        diagnostics['native_cleanup']['native_returncode'] = -15
+        diagnostics['native_cleanup']['normal_exit_zero_before_forced_signal'] = True
+    elif fault == 'list-fence-cause':
+        diagnostics['first_fence']['cause'] = ['fault']
+    elif fault == 'huge-fence-timestamp':
+        diagnostics['first_fence']['requested_wall'] = 10**400
     elif fault == 'channel-cleanup-error':
         diagnostics['native_cleanup']['channel_cleanup_error'] = 'OSError'
     elif fault == 'missing-fence-timestamps':

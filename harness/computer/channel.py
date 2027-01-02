@@ -28,6 +28,18 @@ _FENCE_REQUIRED = frozenset({'cause', 'reason', 'requested_wall', 'requested_mon
 _FENCE_ALLOWED = _FENCE_REQUIRED | {'native_takeover_observed'}
 
 
+def _finite_number(value: object, *, positive: bool = False) -> bool:
+    if type(value) is float:
+        return math.isfinite(value) and (value > 0 if positive else value >= 0)
+    if type(value) is int:
+        try:
+            finite = math.isfinite(float(value))
+        except OverflowError:
+            return False
+        return finite and (value > 0 if positive else value >= 0)
+    return False
+
+
 def non_takeover_fence(fence: object) -> bool:
     """Screen the channel observation before consulting positive native exit evidence."""
     if not isinstance(fence, dict):
@@ -35,16 +47,17 @@ def non_takeover_fence(fence: object) -> bool:
     keys = set(fence)
     if not (_FENCE_REQUIRED <= keys <= _FENCE_ALLOWED):
         return False
-    wall = fence['requested_wall']
-    mono = fence['requested_monotonic']
+    cause = fence['cause']
+    reason = fence['reason']
     return (
-        fence['cause'] in NON_TAKEOVER_FENCE_CAUSES
+        isinstance(cause, str)
+        and cause in NON_TAKEOVER_FENCE_CAUSES
         and fence.get('native_takeover_observed', False) is False
-        and isinstance(fence['reason'], str)
-        and bool(fence['reason'])
-        and fence['reason'] not in TAKEOVER_REASONS
-        and type(wall) in (int, float) and math.isfinite(wall) and wall > 0
-        and type(mono) in (int, float) and math.isfinite(mono) and mono >= 0
+        and isinstance(reason, str)
+        and bool(reason)
+        and reason not in TAKEOVER_REASONS
+        and _finite_number(fence['requested_wall'], positive=True)
+        and _finite_number(fence['requested_monotonic'], positive=False)
     )
 
 
@@ -164,7 +177,7 @@ class NativeChannel:
         with self._stop_origin_lock:
             return self._stop_cause == 'native_eof'
 
-    def stop(self, reason: str, *, automatic: bool = False) -> dict[str, Any]:
+    def stop(self, reason: str, *, automatic: bool = False, preserve_automatic: bool = False) -> dict[str, Any]:
         """Fence first; never wait on the executor, evidence store or reader."""
         self._latch_stop(reason)
         deadline = time.monotonic() + PAUSE_SEND_SECONDS
@@ -175,9 +188,16 @@ class NativeChannel:
         try:
             if self._pause_id is None and not self.closed.is_set() and not self._write_closed.is_set():
                 identity = self.allocate_id()
+                with self._stop_origin_lock:
+                    first_cause = self._stop_cause
+                effective_automatic = bool(automatic) or (
+                    bool(preserve_automatic)
+                    and first_cause in NON_TAKEOVER_FENCE_CAUSES
+                    and self.cancel_reason() is None
+                )
                 with self._condition:
                     self._pause_id = identity
-                    self._pause_automatic = bool(automatic)
+                    self._pause_automatic = effective_automatic
                     pending = self._pending[identity] = _Pending()
                     self._condition.notify_all()
                 expires = int(time.time() * 1000) + 5000
@@ -403,7 +423,7 @@ class NativeChannel:
                 self._condition.notify_all()
 
     def close(self) -> None:
-        self.stop('Custodian closed; no rearm')
+        self.stop('Custodian closed; no rearm', preserve_automatic=True)
         self.closed.set()
         try:
             self.connection.shutdown(socket.SHUT_RDWR)

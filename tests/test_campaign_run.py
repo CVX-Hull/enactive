@@ -414,6 +414,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
 
         def close(self, before_unlock):
             custody_closed()
+            self.native_takeover_free_through_exit = False
             self.receipt = dict(native_absence_verified=True, normal_native_exit_zero=returncode == 0,
                                 native=dict(returncode=returncode, signals=[]))
             before_unlock(self.receipt)
@@ -432,7 +433,7 @@ def custodian(tmp_path, monkeypatch, *, operations=None, last_actor='actor-1024'
         def ready(self, port):
             return dict(schema=COMPUTER_READY, session=SESSION, pid=44, viewer_url=f'http://127.0.0.1:{port}/')
 
-        def stop(self, _reason, *, automatic=False):
+        def stop(self, _reason, *, automatic=False, preserve_automatic=False):
             pass
 
         def close(self):

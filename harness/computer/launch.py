@@ -169,6 +169,7 @@ class OwnedTarget:
         self._started=False
         self._closed=False
         self.receipt=None
+        self.native_takeover_free_through_exit=False
 
     def reserve(self) -> None:
         if self._reserved or self._started or self._closed:
@@ -260,8 +261,8 @@ class OwnedTarget:
             return self.receipt
         self._closed=True
         result=dict(schema='computer-cleanup/1',session=self.session,
-                    native_absence_verified=self.process is None,normal_native_exit_zero=False,
-                    native_takeover_free_through_exit=False)
+                    native_absence_verified=self.process is None,normal_native_exit_zero=False)
+        self.native_takeover_free_through_exit=False
         try:
             if self.channel is not None:
                 try:
@@ -278,7 +279,7 @@ class OwnedTarget:
                     candidate = self.channel.automatic_fence_pause_id()
                     if isinstance(candidate, str):
                         auto_pause_id = candidate
-                result['native_takeover_free_through_exit'] = (
+                self.native_takeover_free_through_exit = (
                     result['native_absence_verified'] and self.channel is not None
                     and 'channel_cleanup_error' not in result
                     and non_takeover_fence(self.channel.first_fence())
