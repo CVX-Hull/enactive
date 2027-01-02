@@ -404,6 +404,7 @@ for await (const line of rl) {
     const k = load(req.nextPath);
     const prevWs = req.prevWs;
     const nextWs = req.nextWs;
+    const recPrevWs = req.recPrevWs || prevWs;
     const recNextWs = req.recNextWs || nextWs;
     if (!nextWs || !Array.isArray(nextWs.items)) {
       process.stdout.write(JSON.stringify({ valid: false, state: null }) + '\\n');
@@ -411,6 +412,7 @@ for await (const line of rl) {
       const ev = makeEvidence(k, req);
       const recEv = req.recPath ? makeEvidence(load(req.recPath), req) : null;
       const priorById = new Map((Array.isArray(prevWs?.items) ? prevWs.items : []).map((it) => [it.id, it]));
+      const recPrevById = new Map((Array.isArray(recPrevWs?.items) ? recPrevWs.items : []).map((it) => [it.id, it]));
       const recNextById = new Map((Array.isArray(recNextWs?.items) ? recNextWs.items : []).map((it) => [it.id, it]));
       const reaffirmedKnown = Array.isArray(req.reaffirmedIds);
       const reaffirmed = new Set(reaffirmedKnown ? req.reaffirmedIds : []);
@@ -419,8 +421,10 @@ for await (const line of rl) {
       const updatedItems = [];
       for (const item of nextWs.items) {
         const prior = priorById.get(item.id);
+        const recPrevItem = recPrevById.get(item.id);
         const recItem = recNextById.get(item.id);
         const priorRefs = new Map((Array.isArray(prior?.refs) ? prior.refs : []).map((r) => [`${r.kind}:${r.id}`, r]));
+        const recPrevRefs = new Map((Array.isArray(recPrevItem?.refs) ? recPrevItem.refs : []).map((r) => [`${r.kind}:${r.id}`, r]));
         const recNextRefs = new Map((Array.isArray(recItem?.refs) ? recItem.refs : []).map((r) => [`${r.kind}:${r.id}`, r]));
         const nextRefKeys = new Set((Array.isArray(item.refs) ? item.refs : []).map((r) => `${r.kind}:${r.id}`));
         if (prior && (!reaffirmedKnown || reaffirmed.has(item.id))) {
@@ -462,9 +466,15 @@ for await (const line of rl) {
         const nextRefs = [];
         for (const ref of (Array.isArray(item.refs) ? item.refs : [])) {
           const pRef = priorRefs.get(`${ref.kind}:${ref.id}`);
+          const recPrevRef = recPrevRefs.get(`${ref.kind}:${ref.id}`);
           const recRef = recNextRefs.get(`${ref.kind}:${ref.id}`) || ref;
           const retained = Boolean(pRef && pRef.track === ref.track);
-          const stampChanged = retained && JSON.stringify(pRef.stamp ?? null) !== JSON.stringify(ref.stamp ?? null);
+          const recRetained = Boolean(recPrevRef && recPrevRef.track === recRef.track);
+          const recStampChanged = recRetained
+            && JSON.stringify(recPrevRef.stamp ?? null) !== JSON.stringify(recRef.stamp ?? null);
+          const stampChanged = retained && (
+            JSON.stringify(pRef.stamp ?? null) !== JSON.stringify(ref.stamp ?? null) || recStampChanged
+          );
           const explicitlyReaffirmed = retained && reaffirmedKnown && reaffirmed.has(item.id);
           const pinInput = ref.track !== undefined
             ? { kind: ref.kind, id: ref.id, track: ref.track }
@@ -1152,6 +1162,7 @@ class SnapshotUpdateResolver:
                            *, reaffirmed_ids: frozenset[str] | None = None,
                            proven_not_reaffirmed_ids: frozenset[str] = frozenset(),
                            recorded_version: int | None = None,
+                           recorded_prev_state: dict | None = None,
                            recorded_next_state: dict | None = None,
                            issued_sources: tuple[str, ...] = ()) -> tuple[bool, dict | None]:
         if version is None or next_state is None or not isinstance(next_state, dict):
@@ -1165,6 +1176,7 @@ class SnapshotUpdateResolver:
             recorded_version,
             json.dumps(prev_state, sort_keys=True, separators=(',', ':')) if prev_state is not None else None,
             json.dumps(next_state, sort_keys=True, separators=(',', ':')),
+            json.dumps(recorded_prev_state, sort_keys=True, separators=(',', ':')) if recorded_prev_state is not None else None,
             json.dumps(recorded_next_state, sort_keys=True, separators=(',', ':')) if recorded_next_state is not None else None,
             tuple(sorted(reaffirmed_ids)) if reaffirmed_ids is not None else None,
             tuple(sorted(proven_not_reaffirmed_ids)),
@@ -1180,6 +1192,7 @@ class SnapshotUpdateResolver:
             recPath=str(rec_path) if rec_path is not None else None,
             prevWs=prev_state,
             nextWs=next_state,
+            recPrevWs=recorded_prev_state,
             recNextWs=recorded_next_state,
             reaffirmedIds=sorted(reaffirmed_ids) if reaffirmed_ids is not None else None,
             provenNotReaffirmedIds=sorted(proven_not_reaffirmed_ids),
@@ -3271,6 +3284,7 @@ def simulate(history, encodings, arm, calibration):
                             reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord),
                             proven_not_reaffirmed_ids=proven_not_reaffirmed,
                             recorded_version=prev_recorded_version,
+                            recorded_prev_state=rec_prev_ws,
                             recorded_next_state=rec_next_ws,
                             issued_sources=up_issued,
                         )

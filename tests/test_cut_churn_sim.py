@@ -4117,5 +4117,19 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 reaffirmed_ids=None, unreaffirmable_ref_keys=unreaff,
             )
             assert reconciled_unreaff is not None and reconciled_unreaff['active_unchanged_cuts'] == 1
+            # Recorded reading-a -> reading-b stamp change proves explicit reaffirmation even when
+            # the arm already carried reading-b; counterfactual arm on v2 re-pins to reading-c cleanly.
+            ok_st_b, ws_st_b = st_res.validate_plan_refs(1, ws_st0, ws_st1_unpinned)
+            assert ok_st_b is True and ws_st_b is not None
+            ws_st_b_next = dict(ws_st_b, revision=2, situation='Reaffirmed pot-level.')
+            ok_repinned, st_repinned = st_res.validate_plan_refs(
+                2, ws_st_b, ws_st_b_next,
+                reaffirmed_ids=None,
+                recorded_version=1,
+                recorded_prev_state=ws_st1,
+                recorded_next_state=ws_st_b_next,
+            )
+            assert ok_repinned is True and st_repinned is not None
+            assert st_repinned['items'][0]['refs'][0]['stamp']['readings'][0]['id'] == 'reading-c'
         finally:
             st_res.close()
