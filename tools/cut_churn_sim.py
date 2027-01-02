@@ -1062,7 +1062,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                 else:
                     last_batch_seq_ids[1].append((cid, seq_idx))
                 pending_detector_events.append(
-                    ('tool_refused', row.get('tool'), cid, row.get('reason'))
+                    ('tool_refused', row.get('tool'), cid, seq_idx, row.get('reason'))
                 )
         elif kind == 'assistant-text':
             narrations[request_id] = row
@@ -1256,9 +1256,14 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     refusal_hashes[part['tool_call_id']].append(part.get('sha256'))
             for ev in pending_detector_events:
                 if ev[0] == 'tool_refused':
-                    _, tname, cid, reason = ev
-                    h_list = refusal_hashes.get(cid)
-                    sig_key = f'sha256:{h_list[-1]}' if h_list else f'reason:{reason}'
+                    _, tname, cid, seq_idx, reason = ev
+                    h_list = refusal_hashes.get(cid) or []
+                    base_off = len(ordered_results[cid]) - len(h_list)
+                    occ = seq_idx - base_off
+                    if 0 <= occ < len(h_list) and h_list[occ] is not None:
+                        sig_key = f'sha256:{h_list[occ]}'
+                    else:
+                        sig_key = f'reason:{reason}'
                     resolved_detector_events.append(
                         ('tool_refused', tname, json.dumps([tname, sig_key], ensure_ascii=False, separators=(',', ':')))
                     )

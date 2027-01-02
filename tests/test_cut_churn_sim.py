@@ -2017,3 +2017,61 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert no_det_res['comparison_status'] == 'indeterminate'
         assert no_det_res['indeterminate_from'] == 'req-st-3'
         assert no_det_res['indeterminate_reason'] == 'unreconstructable-detector-notice'
+
+        # 45. Three distinct tool-refused bodies reusing the same tool_call_id in one turn bind to their
+        # own manifest occurrence digests and do NOT collapse into a false stall-detected notice.
+        from types import SimpleNamespace
+        from tools.cut_churn_sim import reconstruct
+        def _ev(kind, fields):
+            return SimpleNamespace(type=kind, fields=fields)
+        reused_cid = 'call-dup'
+        tr_parts = [
+            dict(index=i + 3, role='tool', kind='tool_result_text', tool_call_id=reused_cid,
+                 bytes=20, sha256=f'{i:064x}')
+            for i in range(3)
+        ]
+        base_parts = [
+            dict(index=0, role='system', kind='text', bytes=10, sha256='a' * 64),
+            dict(index=1, role='user', kind='text', bytes=10, sha256='b' * 64),
+        ]
+        turn_parts = [
+            *base_parts,
+            dict(index=2, role='assistant', kind='tool_call', tool_call_id=reused_cid, bytes=10, sha256='c' * 64),
+            *tr_parts,
+        ]
+        dup_actor = SimpleNamespace(
+            route=dict(
+                max_context_images=59, context_image_block=20, context_cut=None,
+                model=dict(contextWindow=100_000, maxTokens=4_000,
+                           cost=dict(input=1, output=1, cacheRead=0.1, cacheWrite=1)),
+            ),
+            mcp=None,
+            manifests={
+                'req-1': dict(parts=base_parts),
+                'req-2': dict(parts=turn_parts),
+            },
+            completions={},
+            events=[
+                _ev('actor-start', dict(actor_id='actor-1', session='0' * 32)),
+                _ev('request-start', dict(request_id='req-1', logical_request_id='req-1', payload_bytes=200)),
+                _ev('context-estimate', dict(request_id='req-1', tokens=100, heuristic_tokens=100)),
+                _ev('context-manifest', dict(request_id='req-1')),
+                _ev('tool-refused', dict(request_id='req-1', tool_call_id=reused_cid, tool='update_plan', reason='invalid-arguments')),
+                _ev('tool-refused', dict(request_id='req-1', tool_call_id=reused_cid, tool='update_plan', reason='invalid-arguments')),
+                _ev('tool-refused', dict(request_id='req-1', tool_call_id=reused_cid, tool='update_plan', reason='invalid-arguments')),
+                _ev('request-start', dict(request_id='req-2', logical_request_id='req-2', payload_bytes=400)),
+                _ev('context-estimate', dict(request_id='req-2', tokens=150, heuristic_tokens=150)),
+                _ev('context-manifest', dict(request_id='req-2')),
+            ],
+        )
+        dup_hist, dup_enc = reconstruct(dup_actor, assignment_chars=0)
+        dup_sigs = [ev[2] for ev in dup_hist.boundaries[1].detector_events if ev[0] == 'tool_refused']
+        assert len(dup_sigs) == 3 and len(set(dup_sigs)) == 3
+        dup_res = simulate(dup_hist, dup_enc, (59, 20), None)
+        assert dup_res['comparison_status'] == 'complete'
+        # With 3 distinct refusal digests, NO stall notice was injected at req-2 (prompt_tokens stays minimal).
+        dup_clean = replace(dup_hist, boundaries=[
+            dup_hist.boundaries[0],
+            replace(dup_hist.boundaries[1], detector_events=()),
+        ])
+        assert dup_res['prompt_tokens'] == simulate(dup_clean, dup_enc, (59, 20), None)['prompt_tokens']
