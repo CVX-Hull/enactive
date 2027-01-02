@@ -2637,3 +2637,38 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         cause='operation_incomplete', reason='Input partial: stale rejection',
         requested_wall=1.0, requested_monotonic=1.0,
     )) is True
+
+    # 23. Redirected Git commondir, pre-existing destination symlinks on v0 ensure(), and symlinked
+    # intermediate repository aliases are all rejected before any read or write.
+    cd_repo = Repository(tmp_path / 'commondir-repo', 'cdda')
+    cd_repo.ensure()
+    (cd_repo.path / '.git' / 'commondir').write_text(str(ext_repo.path / '.git') + '\n', encoding='utf-8')
+    with pytest.raises(KnowledgeError, match='common directory'):
+        cd_repo.snapshots()
+    with pytest.raises(KnowledgeError, match='common directory'):
+        cd_repo.reconcile()
+    # Destination symlink inside an uninitialized directory must NOT be truncated by ensure().
+    outside_victim = tmp_path / 'victim-facts.jsonl'
+    outside_victim.write_text('do not truncate me\n', encoding='utf-8')
+    sym_file_root = tmp_path / 'sym-file-repo'
+    (sym_file_root / 'cdda').mkdir(parents=True)
+    (sym_file_root / 'cdda' / 'facts.jsonl').symlink_to(outside_victim)
+    with pytest.raises(KnowledgeError, match='symlink'):
+        Repository(sym_file_root, 'cdda').ensure()
+    assert outside_victim.read_text(encoding='utf-8') == 'do not truncate me\n'
+    # Symlinked intermediate alias inside <runtime>/state/knowledge/ must be rejected before resolve().
+    alias_rt = tmp_path / 'alias-rt'
+    real_kroot = alias_rt / 'state' / 'knowledge' / 'real-line'
+    real_repo = Repository(real_kroot, 'cdda')
+    real_repo.ensure()
+    alias_link = alias_rt / 'state' / 'knowledge' / 'alias-line'
+    alias_link.symlink_to(real_kroot, target_is_directory=True)
+    with pytest.raises(ValueError, match='symbolic links'):
+        knowledge_export.validate_live_knowledge_repository(alias_link / 'cdda', alias_rt)
+    alias_cfg = tmp_path / 'alias-curator-cfg.json'
+    alias_cfg.write_text(json.dumps(dict(
+        schema=live_runner.CONFIG_SCHEMA, arm='terra',
+        knowledge_root=str(alias_link), binding_id='cdda',
+    )), encoding='utf-8')
+    with pytest.raises(live_runner.ConfigError, match='symbolic links'):
+        live_runner.read_config(alias_cfg, alias_rt)

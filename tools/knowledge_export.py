@@ -8,6 +8,7 @@ from contextlib import contextmanager, nullcontext
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -852,26 +853,43 @@ DEFAULT_RUNTIME = Path(__file__).resolve().parents[1] / '.runtime'
 
 def validate_live_knowledge_repository(repository: Path, runtime: Path) -> Path:
     """Require package exports to read a direct Git repository under `<runtime>/state/knowledge`."""
+    raw_base = Path(os.path.abspath(runtime / 'state' / 'knowledge'))
     knowledge_base = (runtime / 'state' / 'knowledge').resolve()
     if not knowledge_base.is_dir():
         raise ValueError(
             f'Knowledge repository {repository} cannot be exported: '
             f'no live curator repository root at {knowledge_base}'
         )
-    resolved = repository.resolve()
+    supplied = Path(os.path.abspath(repository))
+    if supplied.is_relative_to(raw_base):
+        check_base = raw_base
+    elif supplied.is_relative_to(knowledge_base):
+        check_base = knowledge_base
+    else:
+        raise ValueError(
+            f'Knowledge repository {repository} must live under {knowledge_base} '
+            'so launch preflight can verify it against aborted-session recovery'
+        )
+    if supplied == check_base:
+        raise ValueError(
+            f'Knowledge repository {repository} must live under {knowledge_base} '
+            'so launch preflight can verify it against aborted-session recovery'
+        )
+    cursor = check_base
+    for part in supplied.relative_to(check_base).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f'Knowledge repository path must not traverse symbolic links: {cursor}')
+    resolved = supplied.resolve()
     if resolved == knowledge_base or not resolved.parent.is_relative_to(knowledge_base):
         raise ValueError(
             f'Knowledge repository {repository} must live under {knowledge_base} '
             'so launch preflight can verify it against aborted-session recovery'
         )
-    cursor = knowledge_base
-    for part in resolved.relative_to(knowledge_base).parts:
-        cursor = cursor / part
-        if cursor.is_symlink():
-            raise ValueError(f'Knowledge repository path must not traverse symbolic links: {cursor}')
     git_dir = resolved / '.git'
     if not git_dir.is_dir() or git_dir.is_symlink():
         raise ValueError(f'Knowledge repository {resolved} must be a direct git repository')
+    Repository(resolved.parent, resolved.name)._verify_repo_path()
     return resolved
 
 

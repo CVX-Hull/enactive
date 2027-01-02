@@ -114,11 +114,25 @@ def read_config(path: Path, runtime: Path) -> dict:
     binding_id = data.get('binding_id', DEFAULT_BINDING)
     if not isinstance(binding_id, str) or binding_id not in BINDINGS:
         raise ConfigError(f'unknown game binding {binding_id!r}')
-    raw_knowledge = Path(data['knowledge_root']) if isinstance(data.get('knowledge_root'), str) else None
-    if raw_knowledge is not None and raw_knowledge.is_symlink():
-        raise ConfigError('knowledge_root must not be a symlink')
-    knowledge = _path(data['knowledge_root'], 'knowledge_root')
+    if not isinstance(data.get('knowledge_root'), str) or not data['knowledge_root'].strip():
+        raise ConfigError('knowledge_root must be a non-empty string')
+    raw_boundary = Path(os.path.abspath(Path(runtime) / 'state/knowledge'))
     boundary = Path(runtime).resolve() / 'state/knowledge'
+    raw_knowledge = Path(os.path.abspath(data['knowledge_root']))
+    if raw_knowledge.is_relative_to(raw_boundary):
+        check_base = raw_boundary
+    elif raw_knowledge.is_relative_to(boundary):
+        check_base = boundary
+    else:
+        raise ConfigError(f'knowledge_root must be inside {boundary}')
+    if raw_knowledge == check_base:
+        raise ConfigError(f'knowledge_root must be inside {boundary}')
+    cursor = check_base
+    for part in raw_knowledge.relative_to(check_base).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ConfigError(f'knowledge_root must not traverse symbolic links: {cursor}')
+    knowledge = _path(data['knowledge_root'], 'knowledge_root')
     if boundary not in knowledge.parents:
         raise ConfigError(f'knowledge_root must be inside {boundary}')
     for directory in (knowledge, *knowledge.parents):

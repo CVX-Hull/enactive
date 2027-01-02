@@ -555,6 +555,13 @@ class Repository:
             expected_git = git_entry.resolve()
             if git_dir != expected_git:
                 raise KnowledgeError(f'{self.path}: Git directory {git_dir} does not match configured repository .git')
+            common_dir = Path(
+                _git(self.path, 'rev-parse', '--path-format=absolute', '--git-common-dir').decode('utf-8').strip()
+            ).resolve()
+            if common_dir != expected_git:
+                raise KnowledgeError(
+                    f'{self.path}: Git common directory {common_dir} does not match configured repository .git'
+                )
 
     def _tags(self) -> list[str]:
         self._verify_repo_path()
@@ -696,6 +703,7 @@ class Repository:
         """Read version tags by object ID and verify the chain of published commits.
 
         Only commit objects are read; each tag's snapshot bytes stay in Git until a caller asks for them."""
+        self._verify_repo_path()
         if not (self.path / '.git').exists():
             return [], {}
         refs = _git(self.path, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags', 'refs/replace')
@@ -792,23 +800,45 @@ class Repository:
         """Durably sync a published Git tag ref and its enclosing ref directories."""
         _sync_published_tag(self.path, tag)
 
+    def _reject_symlink_target(self, relative: Path) -> None:
+        cursor = self.path
+        for part in relative.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise KnowledgeError(f'{cursor}: symlink inside knowledge repository is not allowed')
+
     def _publish(self, files: dict[str, bytes], message: str, tag: str, *, delete: set[str] = frozenset()) -> None:
         self._verify_repo_path()
         _reject_nested_git(self.path)
         _reject_staged_nonregular(self.path)
         self._check_stale_git_locks(tag)
         targets = {_safe(name): data for name, data in files.items()}
+        delete_paths = [_safe(name) for name in delete]
+        for relative in delete_paths:
+            self._reject_symlink_target(relative)
+        for relative in targets:
+            self._reject_symlink_target(relative)
         try:
             head = _git(self.path, 'rev-parse', '--verify', '-q', 'HEAD').decode().strip()
         except KnowledgeError:
             head = None
         try:
-            for name in delete:
-                self.path.joinpath(*_safe(name).parts).unlink()
+            for relative in delete_paths:
+                self.path.joinpath(*relative.parts).unlink()
             for relative, data in targets.items():
                 target = self.path.joinpath(*relative.parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
+                self._reject_symlink_target(relative)
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                try:
+                    with os.fdopen(fd, 'wb') as stream:
+                        stream.write(data)
+                except BaseException:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    raise
             _git(self.path, 'add', '-A')
             _reject_staged_nonregular(self.path)
             _git(self.path, 'commit', '-q', '--no-verify', '-m', message)

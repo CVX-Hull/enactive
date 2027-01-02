@@ -294,13 +294,14 @@ def read_drafts(root, after, limit, *, select=None):
     size = total = lineage = 0
     rows = []
     failure = None
-    # Scan `drafts` first and `drafts-archive` second, then resolve archive precedence by draft ID
+    # Scan `drafts` first and `drafts-archive` second, parsing each manifest immediately so raw
+    # manifest bytes are never retained across entries, then resolve archive precedence by draft ID
     # before fingerprinting and pagination. Because archival publishes `drafts-archive/<id>` before
     # retiring `drafts/<id>`, scanning active before archive guarantees a concurrent publication can
     # never surface the same draft ID twice.
-    scanned: dict[str, list[tuple[str, str, dict | None, bytes | None]]] = {}
+    scanned: dict[str, list[tuple[str, dict, str | None, dict | None, list[str] | None]]] = {}
     for bucket in ('drafts', 'drafts-archive'):
-        bucket_rows: list[tuple[str, str, dict | None, bytes | None]] = []
+        bucket_rows: list[tuple[str, dict, str | None, dict | None, list[str] | None]] = []
         try:
             entries = rooted_entries(root, bucket)
         except FileNotFoundError:
@@ -314,32 +315,36 @@ def read_drafts(root, after, limit, *, select=None):
                 continue
             if status == 'unreadable':
                 return status, None, [], 0, 0
-            bucket_rows.append((draft_id, status, snapshot, data))
+            if status == 'too_large':
+                bucket_rows.append((draft_id, snapshot, status, None, None))
+                continue
+            try:
+                manifest = json.loads(data or b'')
+            except (ValueError, RecursionError):
+                bucket_rows.append((draft_id, snapshot, 'malformed', None, None))
+                continue
+            try:
+                row = draft_projection(manifest, bucket, draft_id)
+                sessions = list(manifest['provenance']['sessions'])
+            except (ValueError, TypeError, KeyError):
+                bucket_rows.append((draft_id, snapshot, 'unsupported', None, None))
+                continue
+            bucket_rows.append((draft_id, snapshot, None, row, sessions))
         scanned[bucket] = bucket_rows
-    archived_ids = {draft_id for draft_id, _, _, _ in scanned['drafts-archive']}
+    archived_ids = {draft_id for draft_id, _, _, _, _ in scanned['drafts-archive']}
     for bucket in sorted(DRAFT_BUCKETS):
-        for draft_id, status, snapshot, data in scanned.get(bucket, ()):
+        for draft_id, snapshot, item_failure, row, sessions in scanned.get(bucket, ()):
             if bucket == 'drafts' and draft_id in archived_ids:
                 # Durable archive is authoritative when both active and archived copies are present.
                 continue
             sha.update(json.dumps((bucket, draft_id, snapshot['sha256'], snapshot['bytes']),
                                   separators=(',', ':')).encode() + b'\n')
             size += snapshot['bytes']
-            if status == 'too_large':
-                failure = status
-                continue
-            try:
-                manifest = json.loads(data or b'')
-            except (ValueError, RecursionError):
-                failure = failure or 'malformed'
-                continue
-            try:
-                row = draft_projection(manifest, bucket, draft_id)
-            except (ValueError, TypeError, KeyError):
-                failure = failure or 'unsupported'
+            if item_failure is not None:
+                failure = item_failure if item_failure == 'too_large' else (failure or item_failure)
                 continue
             lineage += 1
-            if select is not None and not select(row, manifest['provenance']['sessions']):
+            if select is not None and not select(row, sessions):
                 continue
             if after <= total < after + limit:
                 rows.append(row)

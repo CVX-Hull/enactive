@@ -163,9 +163,9 @@ The takeover-free flag is true only after the native child is reaped and its gro
 is absent. Both stage files must parse as a complete retained rotation sequence
 with no drops, takeover rows, or unexpected Pause claims (only the exact
 `automatic_fence_pause_id` for an automatic non-takeover fence is permitted) and a final
-`shutdown` for this session with `takeover: 0` and `gen: 0`. The first fence must identify EOF, receipt
-timeout, a partial or unknown native receipt, a channel fault, or `custodian_closeout`,
-with no takeover reason or observed takeover. Missing, incomplete or contradictory evidence yields
+`shutdown` for this session with `takeover: 0` and `gen: 0`. The first fence must identify
+one of the non-takeover fence causes listed above, with no takeover reason or observed
+takeover. Missing, incomplete or contradictory evidence yields
 false. Recovery rechecks the retained logs under that strict lossless zero-drop rule, while clean
 closeout and Quit-EOF require the same non-takeover fence and intact `shutdown` custody attestation
 (`takeover: 0`, `gen: 0`) without stranding on dropped best-effort diagnostic trace rows. The custodian uses the same inventory
