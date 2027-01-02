@@ -415,6 +415,54 @@ def record_recovered_session(state_dir: Path, session_id: str, marker: str) -> N
     sync_directory(state_dir)
 
 
+def read_recovery_in_progress(state_dir: Path) -> dict[str, str] | None:
+    """Read durable repository-boundary rollback reservation (`recovery-in-progress.json`), if present."""
+    path = state_dir / 'recovery-in-progress.json'
+    if not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise KnowledgeError('recovery-in-progress marker must be a regular file')
+    try:
+        data = strict_loads(path.read_bytes(), KnowledgeError)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise KnowledgeError(f'unreadable recovery-in-progress marker: {error}') from error
+    if (not isinstance(data, dict) or data.get('schema') != 'curator-recovery-in-progress/1'
+            or not isinstance(data.get('session_id'), str) or not data['session_id']
+            or not isinstance(data.get('target'), str) or not _VERSION.fullmatch(data['target'])
+            or (data.get('claim_id') is not None and (not isinstance(data['claim_id'], str) or not data['claim_id']))):
+        raise KnowledgeError('invalid recovery-in-progress marker')
+    return data
+
+
+def write_recovery_in_progress(state_dir: Path, *, claim_id: str | None, session_id: str, target: str) -> None:
+    """Atomically reserve the repository before publishing either half of an aborted-session rollback."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(dict(
+        schema='curator-recovery-in-progress/1',
+        claim_id=claim_id,
+        session_id=session_id,
+        target=target,
+    ), indent=2, sort_keys=True) + '\n').encode('utf-8')
+    path = state_dir / 'recovery-in-progress.json'
+    tmp = state_dir / f'.recovery-in-progress-{os.getpid()}.tmp'
+    with tmp.open('wb') as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(tmp, path)
+    sync_directory(state_dir)
+
+
+def clear_recovery_in_progress(state_dir: Path) -> None:
+    """Clear the rollback reservation after both Git and editorial rollback halves have completed."""
+    path = state_dir / 'recovery-in-progress.json'
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    sync_directory(state_dir)
+
+
 def parse_records(data: bytes) -> list[dict]:
     return [strict_loads(line, KnowledgeError) for line in data.decode('utf-8').split('\n') if line.strip()]
 

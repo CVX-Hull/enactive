@@ -1369,10 +1369,37 @@ def test_recover_aborted_rolls_back_aborted_session_curator_publications(tmp_pat
         finally:
             hint_resolutions.apply_aborted_editorial_rollback = orig_apply
         assert repo.published() == 'v3'
-        assert publish('v3', 'later-clean', 'later-clean-fact', 'Clean fact after crash', 'ee' * 16, 'other', 3, None) == 'v4'
-        with pytest.raises(ValueError, match='were not rolled back'):
-            resume.recover_aborted_cli(run, 'Crash before editorial rollback', root=tmp_path)
-        assert lineage.read()[0]['claim'] is not None
+        # While the interrupted rollback reservation is active, ordinary curator writes are refused
+        # so a concurrent publisher cannot advance on top of unrolled editorial state.
+        later_sub = tmp_path / 'submissions' / 'later-clean-blocked'
+        later_sub.mkdir(parents=True)
+        later_sid = 'ee' * 16
+        (later_sub / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version='v3', summary='later-clean-blocked',
+            changes=[dict(op='add_fact', fact=dict(
+                schema='curator-fact/8', record='fact', id='later-clean-fact', statement_kind='observation',
+                text='Blocked while rollback pending', scope={}, tags=['world'], links=[],
+                citations=[f'{later_sid}-1'], subject='shelter',
+            ))],
+        )), encoding='utf-8')
+        blocked = gate.gate(
+            repo, later_sub, session_id='other',
+            window_frames={f'{later_sid}-1': dict(session='other', actor='actor-1', step=1, order=[3, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='other', actor='actor-1', last_step=1),
+            session_kind='admission',
+            session_labels={later_sid: dict(name='other', world='w', lineage='l', parent=None, session_ordinal=3, context={})},
+        )
+        assert blocked['status'] == 'rejected'
+        assert any('still in progress' in d for d in blocked['diagnostics'])
+        # Retrying recover-aborted finishes the interrupted editorial rollback, clears the reservation,
+        # restores the parent snapshot, and clears the lineage claim.
+        retried = resume.recover_aborted_cli(run, 'Crash before editorial rollback', root=tmp_path)
+        assert retried['action'] == 'recovered_aborted'
+        assert lineage.read()[0]['claim'] is None
+        assert (userdir / 'save/parent').read_bytes() == b'clean'
+        assert not (repo.state / 'recovery-in-progress.json').exists()
+        # Ordinary publication succeeds again once rollback completed.
+        assert publish('v3', 'later-clean', 'later-clean-fact', 'Clean fact after rollback', later_sid, 'other', 3, None) == 'v4'
         return
     if mode == 'curator-lock-held-through-claim-clear':
         # Verify the curator repository writer lock stays held during userdir restore and claim clearing.
@@ -2233,3 +2260,13 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     assert not cited_res
     assert any('publication did not pass validation' in item for item in refused_list)
     assert rows_res and rows_res[0]['outcome'] == 'open'
+
+    # 9. Operator restore validates .editorial/history.json and refuses legacy editorial layouts.
+    legacy_editorial = repo.state / '.editorial'
+    legacy_editorial.mkdir(parents=True, exist_ok=True)
+    legacy_history = legacy_editorial / 'history.json'
+    legacy_history.write_text('{"schema": "curator-editorial-history/0"}\n', encoding='utf-8')
+    bad_restore = curator_gate.restore(repo, expected_base=repo.published(), target='v1')
+    assert bad_restore['status'] == 'rejected'
+    assert 'incompatible editorial state' in bad_restore['diagnostics']
+    legacy_history.unlink()

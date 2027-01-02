@@ -448,6 +448,14 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
         home.mkdir()
         home = home.resolve()
         version = repo.published()
+        from .knowledge import (
+            read_recovered_sessions, read_recovery_in_progress, recovery_invalidated_sessions,
+        )
+        in_progress = read_recovery_in_progress(repo.state)
+        if in_progress is not None:
+            raise SessionError(
+                f'aborted-session recovery rollback for session {in_progress["session_id"]} is still in progress'
+            )
         snapshots, reserved_ids, reservations, reserved_state_keys = _history(repo)
         base_files = snapshots[version]
         records = [strict_loads(line, KnowledgeError) for line in base_files['facts.jsonl'].decode('utf-8').split('\n')
@@ -469,6 +477,15 @@ def _run(repo: Repository, trace_sessions: list[Path], config: SessionConfig, pr
             coverage = window_coverage(window, [p.name for p in trace_sessions], trace_manifest)
         window_frames = positions(workspace/'trace', trace_manifest, provenance['frames'], reservations)
         labels = window_frames.sessions
+        recovered_sessions = {
+            **read_recovered_sessions(repo.state),
+            **recovery_invalidated_sessions(snapshots),
+        }
+        for sid in (session_id, *sorted(labels)):
+            if sid in recovered_sessions:
+                raise SessionError(
+                    f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
+                )
         context = dict(base_version=version, session_id=session_id, reserved_ids=sorted(reserved_ids),
                        reserved_state_keys=sorted(reserved_state_keys),
                        reserved_sessions=reservations, session_kind=session_kind, window_frames=window_frames,
@@ -685,8 +702,31 @@ def _close_out(repo, session_id, record_dir, workspace, manifest, result, errors
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f'close-out: removing partial submissions: {_error(exc)}')
         aborted = aborted or bool(errors)
+        if not aborted and window_frames is not None:
+            try:
+                from .knowledge import (
+                    read_recovered_sessions, read_recovery_in_progress, recovery_invalidated_sessions,
+                )
+                in_progress = read_recovery_in_progress(repo.state)
+                if in_progress is not None:
+                    raise ValueError(
+                        f'aborted-session recovery rollback for session {in_progress["session_id"]} '
+                        'is still in progress'
+                    )
+                recovered_sessions = {
+                    **read_recovered_sessions(repo.state),
+                    **recovery_invalidated_sessions(repo.snapshots()),
+                }
+                for sid in (session_id, *sorted(getattr(window_frames, 'sessions', ()))):
+                    if sid in recovered_sessions:
+                        raise ValueError(
+                            f'session {sid} was invalidated by aborted-session recovery {recovered_sessions[sid]}'
+                        )
+            except (OSError, ValueError, KnowledgeError) as exc:
+                errors.append(f'close-out: recovered trace guard: {_error(exc)}')
+        aborted = aborted or bool(errors)
         try:
-            if drafts is not None and _plain_directory(workspace/'drafts'):
+            if not aborted and drafts is not None and _plain_directory(workspace/'drafts'):
                 draft_report = drafts.collect(workspace/'drafts', session_id, before or {}, age=not aborted and not prefix_closeout)
         except Exception as exc:  # noqa: BLE001
             errors.append(f'close-out: drafts: {_error(exc)}')

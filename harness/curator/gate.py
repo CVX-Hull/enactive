@@ -22,9 +22,11 @@ from harness.jsonio import strict_loads
 from . import check, hint_resolutions, temporal
 from .check import DRAFT_ID, FACT as FACT, SUBMISSION as SUBMISSION, VERSION as _VERSION, current as current
 from .knowledge import (
-    SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, _restore_record, parse_records,
-    read_recovered_sessions, record_recovered_session,
+    SCHEMA, KnowledgeError, Repository, _git, _knowledge_metadata, _restore_record,
+    clear_recovery_in_progress, parse_records,
+    read_recovered_sessions, read_recovery_in_progress, record_recovered_session,
     recovery_invalidated_sessions, recovery_invalidated_versions, tagged_restore,
+    write_recovery_in_progress,
 )
 
 _COVERAGE_KEYS = {'schema', 'session', 'actor', 'last_step'}
@@ -393,6 +395,13 @@ def gate(repo: Repository, submission_dir: Path, *, session_id: str,
             base = repo.published()
             diagnostics.extend(check.base_diagnostics(data, base))
         if not diagnostics:
+            in_progress = read_recovery_in_progress(repo.state)
+            if in_progress is not None:
+                diagnostics.append(
+                    f'aborted-session recovery rollback for session {in_progress["session_id"]} '
+                    'is still in progress'
+                )
+        if not diagnostics:
             snapshots, reserved_ids, reserved_sessions, reserved_state_keys = _history(repo)
             recovered_sessions = {
                 **read_recovered_sessions(repo.state),
@@ -476,6 +485,18 @@ def restore(repo: Repository, *, expected_base: str, target: str) -> dict:
         failure = 'incompatible or unavailable history'
         try:
             current = repo.published()
+            in_progress = read_recovery_in_progress(repo.state)
+            if in_progress is not None:
+                failure = 'recovery rollback in progress'
+                raise KnowledgeError(
+                    f'aborted-session recovery rollback for session {in_progress["session_id"]} '
+                    'is still in progress'
+                )
+            try:
+                hint_resolutions.validate_editorial_generation(repo.state)
+            except (OSError, ValueError, RecursionError) as error:
+                failure = 'incompatible editorial state'
+                raise KnowledgeError(f'incompatible editorial state: {error}') from error
             snapshots, _, _, _ = _history(repo)
             if expected_base != current:
                 failure = 'stale base'
@@ -597,6 +618,13 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         raise KnowledgeError('restore claim_id must be a non-empty string')
     repo.state.mkdir(parents=True, exist_ok=True)
     with (nullcontext() if _locked else hold_repository_lock(repo)):
+        in_progress = read_recovery_in_progress(repo.state)
+        if in_progress is not None and (
+            in_progress.get('claim_id') != claim_id or in_progress.get('session_id') != session_id
+        ):
+            raise KnowledgeError(
+                f'another aborted-session recovery rollback ({in_progress["session_id"]}) is still in progress'
+            )
         position = len(_recovered_journal(repo)) + 1
         current = repo.published()
         snapshots, _, _, _ = _history(repo)
@@ -661,6 +689,7 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
                             except ValueError as error:
                                 raise KnowledgeError(str(error)) from error
                             record_recovered_session(repo.state, session_id, ver)
+                            clear_recovery_in_progress(repo.state)
                             return dict(
                                 schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
                                 base_version=current, restored_from=effective_target, version=ver,
@@ -704,6 +733,9 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
         except (OSError, ValueError, RecursionError) as error:
             raise KnowledgeError(f'editorial rollback check failed: {error}') from error
         if already_restored or target_files == current_files:
+            write_recovery_in_progress(
+                repo.state, claim_id=claim_id, session_id=session_id, target=effective_target,
+            )
             repo.sync_tag(current)
             sync_directory(repo.state)
             try:
@@ -713,9 +745,13 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
             record_recovered_session(repo.state, session_id, current)
+            clear_recovery_in_progress(repo.state)
             return dict(schema=VERDICT, operation='restore', operation_id=None, status='unchanged',
                         base_version=current, restored_from=effective_target, version=current,
                         submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
+        write_recovery_in_progress(
+            repo.state, claim_id=claim_id, session_id=session_id, target=effective_target,
+        )
         result = dict(schema=VERDICT, operation='restore', operation_id=uuid.uuid4().hex,
                       status='rejected', base_version=current, restored_from=effective_target, version=None,
                       submission=None, session=None, from_drafts=[], diagnostics=[], restore=None)
@@ -751,6 +787,9 @@ def restore_aborted_session(repo: Repository, *, target: str, session_id: str,
             except (OSError, ValueError, RecursionError) as error:
                 raise KnowledgeError(f'editorial rollback failed: {error}') from error
             record_recovered_session(repo.state, session_id, result['version'])
+            clear_recovery_in_progress(repo.state)
+        elif result['status'] == 'rejected':
+            clear_recovery_in_progress(repo.state)
         return result
 
 
