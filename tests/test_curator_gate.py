@@ -3144,9 +3144,27 @@ def test_gate_journal_is_synced_on_submission_and_before_restore_tag_publication
     assert not list(repo.state.glob('.gate.jsonl.tmp.*'))
     index_lock.unlink()
 
-    for bad_claim in ('', '\n' + 'c' * 32, 'c' * 32 + '\n', 'not-hex'):
+    class _UnreachableRepo:
+        def __getattr__(self, name):
+            raise AssertionError(f'repository attribute {name!r} accessed before ID validation')
+
+    for bad_id in ('', '\n' + 'c' * 32, 'c' * 32 + '\n', 'not-hex', 'C' * 32):
         with pytest.raises(KnowledgeError, match='claim_id'):
-            gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id=bad_claim)
+            gate_module.restore_aborted_session(
+                _UnreachableRepo(), target='v2', session_id=aborted_sid, claim_id=bad_id,
+            )
+        with pytest.raises(KnowledgeError, match='session_id'):
+            gate_module.restore_aborted_session(
+                _UnreachableRepo(), target='v2', session_id=bad_id, claim_id='c' * 32,
+            )
+        with pytest.raises(ValueError, match='claim_id'):
+            gate_module.verify_recovery_tag(
+                _UnreachableRepo(), 'v4', '0' * 40, bad_id, status='published', session_id=aborted_sid,
+            )
+        with pytest.raises(ValueError, match='session_id'):
+            gate_module.verify_recovery_tag(
+                _UnreachableRepo(), 'v4', '0' * 40, 'c' * 32, status='published', session_id=bad_id,
+            )
 
     events.clear()
     aborted_res = gate_module.restore_aborted_session(repo, target='v2', session_id=aborted_sid, claim_id='c' * 32)

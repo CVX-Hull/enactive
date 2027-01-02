@@ -265,7 +265,7 @@ requires no save, menu or identity check. [Run procedure](operations/campaign-ru
 ```mermaid
 flowchart TB
   accTitle: Current actor custody and permanent stop
-  accDescr: One custodian keeps the same native process and serialized writer across actors. A handoff seals the writer. An idle adapter can retire its writer. Verified succession requires an absent old host and MCP group and verified plan bytes. The broker admits model calls against one shared envelope. A durable finish-up request carries one control ID through a sealed handoff. Pause revokes broker capabilities and permanently fences input. A failed successor can release its claim only after verified non-Pause custody, takeover-free native shutdown, and archival of the unchanged closeout tree followed by restoration of the verified parent snapshot.
+  accDescr: One custodian keeps the same native process and serialized writer across actors. A handoff seals the writer. An idle adapter can retire its writer. Verified succession requires an absent old host and MCP group and verified plan bytes. The broker admits model calls against one shared envelope. A durable finish-up request carries one control ID through a sealed handoff. Pause revokes broker capabilities and permanently fences input. A failed successor can release its claim only after verified non-Pause custody, takeover-free native shutdown, completion or verification of curator rollback when configured, and archival of the unchanged closeout tree followed by restoration of the verified parent snapshot.
   C["One custodian<br/>Exact target and session"] --> A["One active actor capability"]
   A -->|"Basic input"| W["One serialized mechanical writer"]
   A -->|"Handoff"| H["Persist canonical context<br/>Seal actor"]
