@@ -3554,9 +3554,10 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         k_ev0 = dict(empty_knowledge(), version='v0', commit='1' * 40, repository_id='2' * 40)
         k_ev1 = dict(
             empty_knowledge(), version='v1', commit='3' * 40, repository_id='2' * 40,
-            world_facts=[dict(
+            facts=[dict(
                 id='fact-v1', statement_kind='observation', subject='door', text='Door is locked.',
-                scope={}, tags=[], links=[], status='current', published_in='v1',
+                when=None, state_key=None, anchor=None, scope=dict(game='cdda', world=None),
+                citation_source_ids=[], branch_relation='same', unverified_branch=False,
             )],
         )
         (ev_dir / 'v0.json').write_text(json.dumps(k_ev0), encoding='utf-8')
@@ -3572,7 +3573,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                 id='p1', text='Unlock door', status='active',
                 ready_when=None, abandon_when=None, parked_at_cut=None,
                 progress=dict(decisions=0, rewrites=0, cuts=0),
-                refs=[dict(kind='fact', id='fact-v1', track='current', stamp=dict(status='current', version='v1', readings=[]))],
+                refs=[dict(kind='fact_id', id='fact-v1')],
             )],
             recent_closed=[],
         )
@@ -3817,3 +3818,41 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         prev_rec_zero = dict(prev_rec_st, active_unchanged_cuts=0)
         next_rec_zero = dict(prev_rec_zero, revision=3, situation='Edit with ambiguous reaffirm.')
         assert _reconcile_update_plan_state(carried_st, prev_rec_zero, next_rec_zero, 1) is None
+
+        # 89. validate_plan_refs fails closed when telemetry omits reaffirm_refs and reaffirming a
+        # retained reference against an arm's adopted knowledge would fail (`unearned-ref`) or rewrite its id.
+        rr_dir = Path(td) / 'redacted-reaffirm-evidence'
+        rr_dir.mkdir()
+        k_ev2_repl = dict(
+            empty_knowledge(), version='v2', commit='5' * 40, repository_id='2' * 40,
+            facts=[dict(
+                id='fact-v2', statement_kind='observation', subject='door', text='Door is pried open.',
+                when=None, state_key=None, anchor=None, scope=dict(game='cdda', world=None),
+                citation_source_ids=[], branch_relation='same', unverified_branch=False,
+            )],
+            history=dict(replaced={'fact-v1': dict(by=['fact-v2'], premise='uncertain', reason='updated')}),
+        )
+        (rr_dir / 'v0.json').write_text(json.dumps(k_ev0), encoding='utf-8')
+        (rr_dir / 'v1.json').write_text(json.dumps(k_ev1), encoding='utf-8')
+        (rr_dir / 'v2.json').write_text(json.dumps(k_ev2_repl), encoding='utf-8')
+        rr_res = SnapshotUpdateResolver({0: rr_dir / 'v0.json', 1: rr_dir / 'v1.json', 2: rr_dir / 'v2.json'}, {})
+        try:
+            ok_pin, ws_ev1_pinned = rr_res.validate_plan_refs(1, ws_ev0, ws_ev1)
+            assert ok_pin is True and ws_ev1_pinned is not None
+            ws_ev2_retained = dict(ws_ev1_pinned, revision=2, situation='Same retained fact-v1 ref.')
+            # On v1 (which has fact-v1 unchanged), redacted reaffirmation is harmless -> valid.
+            ok_v1, st_v1 = rr_res.validate_plan_refs(1, ws_ev1_pinned, ws_ev2_retained, reaffirmed_ids=None)
+            assert ok_v1 is True and st_v1 is not None
+            # On v0 (which lacks fact-v1), redacted reaffirmation could trigger unearned-ref -> fails closed.
+            ok_v0, _ = rr_res.validate_plan_refs(0, ws_ev1_pinned, ws_ev2_retained, reaffirmed_ids=None)
+            assert ok_v0 is False
+            # On v2 (which replaced fact-v1 with fact-v2), redacted reaffirmation would rewrite id -> fails closed.
+            ok_v2, _ = rr_res.validate_plan_refs(2, ws_ev1_pinned, ws_ev2_retained, reaffirmed_ids=None)
+            assert ok_v2 is False
+            # When explicitly proven NOT reaffirmed, retained ref on v0 is accepted cleanly.
+            ok_v0_proven, _ = rr_res.validate_plan_refs(
+                0, ws_ev1_pinned, ws_ev2_retained, reaffirmed_ids=None, proven_not_reaffirmed_ids=frozenset({'p1'}),
+            )
+            assert ok_v0_proven is True
+        finally:
+            rr_res.close()

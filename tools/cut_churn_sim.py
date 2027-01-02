@@ -384,7 +384,9 @@ for await (const line of rl) {
     } else {
       const ev = makeEvidence(k, req);
       const priorById = new Map((Array.isArray(prevWs?.items) ? prevWs.items : []).map((it) => [it.id, it]));
-      const reaffirmed = new Set(Array.isArray(req.reaffirmedIds) ? req.reaffirmedIds : []);
+      const reaffirmedKnown = Array.isArray(req.reaffirmedIds);
+      const reaffirmed = new Set(reaffirmedKnown ? req.reaffirmedIds : []);
+      const provenNotReaffirmed = new Set(Array.isArray(req.provenNotReaffirmedIds) ? req.provenNotReaffirmedIds : []);
       let ok = true;
       const updatedItems = [];
       for (const item of nextWs.items) {
@@ -395,10 +397,27 @@ for await (const line of rl) {
           const pRef = priorRefs.get(`${ref.kind}:${ref.id}`);
           const retained = Boolean(pRef && pRef.track === ref.track);
           const stampChanged = retained && JSON.stringify(pRef.stamp ?? null) !== JSON.stringify(ref.stamp ?? null);
-          const explicitlyReaffirmed = retained && reaffirmed.has(item.id);
+          const explicitlyReaffirmed = retained && reaffirmedKnown && reaffirmed.has(item.id);
+          const pinInput = ref.track !== undefined
+            ? { kind: ref.kind, id: ref.id, track: ref.track }
+            : { kind: ref.kind, id: ref.id };
           if (!retained || stampChanged || explicitlyReaffirmed) {
             try {
-              nextRefs.push(ev.pin({ kind: ref.kind, id: ref.id, track: ref.track }, retained));
+              nextRefs.push(ev.pin(pinInput, retained));
+            } catch {
+              ok = false;
+              break;
+            }
+          } else if (!reaffirmedKnown && !provenNotReaffirmed.has(item.id)) {
+            // Host telemetry omits args.reaffirm_refs; if reaffirming this retained ref against
+            // this arm's adopted knowledge would fail or alter its pinned target/stamp, fail closed.
+            try {
+              const probe = ev.pin(pinInput, true);
+              if (probe.id !== ref.id || JSON.stringify(probe.stamp ?? null) !== JSON.stringify(ref.stamp ?? null)) {
+                ok = false;
+                break;
+              }
+              nextRefs.push(ref);
             } catch {
               ok = false;
               break;
@@ -1007,7 +1026,8 @@ class SnapshotUpdateResolver:
         return result
 
     def validate_plan_refs(self, version: int | None, prev_state: dict | None, next_state: dict | None,
-                           *, reaffirmed_ids: frozenset[str] = frozenset(),
+                           *, reaffirmed_ids: frozenset[str] | None = None,
+                           proven_not_reaffirmed_ids: frozenset[str] = frozenset(),
                            issued_sources: tuple[str, ...] = ()) -> tuple[bool, dict | None]:
         if version is None or next_state is None or not isinstance(next_state, dict):
             return False, None
@@ -1018,7 +1038,8 @@ class SnapshotUpdateResolver:
             version,
             json.dumps(prev_state, sort_keys=True, separators=(',', ':')) if prev_state is not None else None,
             json.dumps(next_state, sort_keys=True, separators=(',', ':')),
-            tuple(sorted(reaffirmed_ids)),
+            tuple(sorted(reaffirmed_ids)) if reaffirmed_ids is not None else None,
+            tuple(sorted(proven_not_reaffirmed_ids)),
             issued_sources,
         )
         if cache_key in self._plan_refs_cache:
@@ -1030,7 +1051,8 @@ class SnapshotUpdateResolver:
             nextPath=str(next_path),
             prevWs=prev_state,
             nextWs=next_state,
-            reaffirmedIds=sorted(reaffirmed_ids),
+            reaffirmedIds=sorted(reaffirmed_ids) if reaffirmed_ids is not None else None,
+            provenNotReaffirmedIds=sorted(proven_not_reaffirmed_ids),
             session=self.session,
             indexedSources=list(self.indexed_sources),
             availableSources=list(self.available_sources),
@@ -3056,9 +3078,23 @@ def simulate(history, encodings, arm, calibration):
                         if not callable(validate_refs_fn) or arm_state is None or last_delivered_version is None:
                             plan_fail_reason = 'diverged-update-plan-evidence'
                             break
+                        rec_prev_ws = ws_reader_fn(up_ord - 1) if (callable(ws_reader_fn) and isinstance(up_ord, int) and up_ord > 0) else None
+                        rec_next_ws = ws_reader_fn(up_ord) if (callable(ws_reader_fn) and isinstance(up_ord, int)) else None
+                        rec_prev_act = _active_item(rec_prev_ws)
+                        rec_next_act = _active_item(rec_next_ws)
+                        proven_not_reaffirmed = (
+                            frozenset({rec_next_act['id']})
+                            if (rec_prev_act is not None and rec_next_act is not None
+                                and rec_prev_act.get('id') == rec_next_act.get('id')
+                                and isinstance(rec_prev_ws, dict) and isinstance(rec_next_ws, dict)
+                                and rec_prev_ws.get('active_unchanged_cuts', 0) > 0
+                                and rec_next_ws.get('active_unchanged_cuts', 0) == rec_prev_ws.get('active_unchanged_cuts', 0))
+                            else frozenset()
+                        )
                         valid_refs, validated_state = validate_refs_fn(
                             last_delivered_version, prev_arm_state, arm_state,
-                            reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord, frozenset()),
+                            reaffirmed_ids=history.plan_reaffirmed_ids.get(up_ord),
+                            proven_not_reaffirmed_ids=proven_not_reaffirmed,
                             issued_sources=up_issued,
                         )
                         if not valid_refs or validated_state is None:
