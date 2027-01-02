@@ -307,6 +307,16 @@ def read_drafts(root, after, limit, *, select=None):
     size = total = lineage = 0
     rows = []
     failure = None
+    archived_ids: set[str] = set()
+    try:
+        for draft_id, entry in rooted_entries(root, 'drafts-archive'):
+            if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISLNK(entry.st_mode)):
+                continue
+            status, _, _ = read_rooted(root, 'drafts-archive', draft_id, 'manifest.json')
+            if status != 'missing':
+                archived_ids.add(draft_id)
+    except FileNotFoundError:
+        pass
     for bucket in sorted(DRAFT_BUCKETS):
         try:
             entries = rooted_entries(root, bucket)
@@ -314,6 +324,9 @@ def read_drafts(root, after, limit, *, select=None):
             continue
         for draft_id, entry in entries:
             if not (stat.S_ISDIR(entry.st_mode) or stat.S_ISLNK(entry.st_mode)):
+                continue
+            if bucket == 'drafts' and draft_id in archived_ids:
+                # Durable archive is authoritative if an archive operation crashed before retiring drafts/<id>.
                 continue
             status, snapshot, data = read_rooted(root, bucket, draft_id, 'manifest.json')
             if status == 'missing':

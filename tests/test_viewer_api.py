@@ -227,6 +227,7 @@ def test_curator_draft_source_reports_missing_empty_and_invalid_manifests(tmp_pa
     manifest = draft_manifest('broken')
     for broken in (dict(manifest, schema='container-manifest/1'), dict(manifest, schema='curator-draft-manifest/1'),
                    dict(manifest, provenance=dict(sessions=['session-first'])),
+                   dict(manifest, provenance=dict(sessions=['session-first'], trace_sessions=[])),
                    dict(manifest, id='different'),
                    dict(manifest, owner_role='actor'), dict(manifest, kind=[]),
                    dict(manifest, lifecycle=dict(manifest['lifecycle'], state='abandoned')),

@@ -2453,11 +2453,16 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
     with patch('harness.curator.containers.Path.rename', side_effect=OSError('crash before move')):
         with pytest.raises(OSError, match='crash before move'):
             crash_drafts.invalidate_sessions({aborted_sid})
+    assert (crash_drafts.root / 'crash-tainted').is_dir()
+    assert (crash_drafts.archive / 'crash-tainted' / 'manifest.json').is_file()
+    # Both live Drafts.list() and the spectator treat the durable archive as authoritative (no active duplicate).
+    assert [m['id'] for m in crash_drafts.list()] == ['crash-clean']
     mid_resp = viewer_drafts((('crash', crash_repo.state),), 'crash', 0, 20, None)
     assert mid_resp['source_status'] == 'available'
-    assert any(r['id'] == 'crash-clean' and r['bucket'] == 'active' for r in mid_resp['items'])
-    assert any(r['id'] == 'crash-tainted' and r['bucket'] == 'archived' and r['state'] == 'abandoned'
-               for r in mid_resp['items'])
+    assert [(r['id'], r['bucket'], r['state']) for r in mid_resp['items']] == [
+        ('crash-clean', 'active', 'open'),
+        ('crash-tainted', 'archived', 'abandoned'),
+    ]
     # (b) Retry moves drafts/<id> into staging atomically; crash DURING rmtree of staging copy still
     # leaves drafts/ completely clean and next Drafts() init discards the tmp-* staging directory.
     with patch('harness.curator.containers.shutil.rmtree', side_effect=OSError('crash during staging rmtree')):
@@ -2476,3 +2481,65 @@ def test_recovery_invalidates_aborted_knowledge_for_export_and_launch(tmp_path):
         'crash-clean': ('active', 'open'),
         'crash-tainted': ('archived', 'abandoned'),
     }
+
+    # 17. Stale Git ref lock (e.g. refs/tags/v2.lock left by a crash during tag publication) is
+    # surfaced with its exact blocking lock path instead of generic 'publication failed', and retry
+    # succeeds once the operator removes the stale lock.
+    lock_repo = Repository(tmp_path / 'ref-lock-repo', 'cdda')
+    lock_repo.ensure()
+    lock_sub = tmp_path / 'sub-ref-lock'
+    lock_sub.mkdir()
+    lock_frame = f'{aborted_sid}-1'
+    (lock_sub / 'submission.json').write_text(json.dumps(dict(
+        schema='curator-submission/5', base_version='v0', summary='Add lock fact',
+        changes=[dict(op='add_fact', fact=dict(
+            schema='curator-fact/8', record='fact', id='lock-fact',
+            statement_kind='observation', subject='door',
+            text='Fact for lock test.', scope={}, tags=['world'], links=[],
+            citations=[lock_frame],
+        ))],
+    )), encoding='utf-8')
+    lock_v1 = curator_gate.gate(
+        lock_repo, lock_sub, session_id='s02',
+        window_frames={lock_frame: dict(session='s02', actor='actor-1', step=1, order=[1, 1, 1])},
+        coverage=dict(schema='curator-coverage/2', session='s02', actor='actor-1', last_step=1),
+        session_kind='admission',
+        session_labels={aborted_sid: dict(name='s02', world='w', lineage='l', parent=None,
+                                          session_ordinal=1, context={})},
+    )
+    assert lock_v1['status'] == 'published' and lock_v1['version'] == 'v1'
+    tag_lock = lock_repo.path / '.git' / 'refs' / 'tags' / 'v2.lock'
+    tag_lock.parent.mkdir(parents=True, exist_ok=True)
+    tag_lock.write_text('', encoding='utf-8')
+    blocked_verdict = curator_gate.restore_aborted_session(
+        lock_repo, target='v0', session_id=aborted_sid, claim_id='claim-ref-lock',
+    )
+    assert blocked_verdict['status'] == 'rejected'
+    assert any('stale Git ref lock' in d and 'v2.lock' in d for d in blocked_verdict['diagnostics'])
+    tag_lock.unlink()
+    retried_verdict = curator_gate.restore_aborted_session(
+        lock_repo, target='v0', session_id=aborted_sid, claim_id='claim-ref-lock',
+    )
+    assert retried_verdict['status'] == 'published' and retried_verdict['version'] == 'v2'
+
+    # 18. Empty trace_sessions=[] is refused uniformly by sidecar validation, live Drafts, and spectator.
+    from harness.curator import containers
+    from harness.trace import sidecar
+    empty_repo = Repository(tmp_path / 'empty-trace-draft', 'cdda')
+    empty_repo.ensure()
+    empty_dir = empty_repo.state / 'drafts' / 'no-trace'
+    empty_dir.mkdir(parents=True)
+    empty_manifest = dict(
+        schema='curator-draft-manifest/2', id='no-trace', kind='draft', owner_role='curator',
+        inputs=dict(created_by_session='s01'), pinned={}, budgets=dict(max_bytes=1024),
+        lifecycle=dict(state='open', untouched_sessions=0, last_touched_session='s01'),
+        provenance=dict(sessions=['s01'], trace_sessions=[]),
+        retention=dict(policy='stale after 2 untouched sessions, abandoned after 2 more'),
+    )
+    (empty_dir / 'manifest.json').write_text(json.dumps(empty_manifest), encoding='utf-8')
+    with pytest.raises(sidecar.ManifestError):
+        sidecar.validate(empty_manifest)
+    with pytest.raises(containers.UnsafeTree, match='manifest invalid'):
+        Drafts(empty_repo.state).list()
+    empty_resp = viewer_drafts((('empty', empty_repo.state),), 'empty', 0, 20, None)
+    assert empty_resp['source_status'] == 'unsupported' and empty_resp['items'] == []

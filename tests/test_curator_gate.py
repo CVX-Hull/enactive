@@ -886,7 +886,7 @@ def test_collect_refuses_linked_and_special_drafts_and_promote_validates_ids(tmp
     (source / 'inner' / 'k').symlink_to(secret / 'key')
     (source / 'plain').mkdir()
     (source / 'plain' / 'notes.md').write_text('ok')
-    report = drafts.collect(source, 'sess', {})
+    report = drafts.collect(source, 'sess', {}, trace_sessions=('trace-1',))
     assert report['created'] == ['plain']
     assert sorted(r['id'] for r in report['refused']) == ['inner', 'linked']
     stored = sorted(p.name for p in (tmp_path / 'state' / 'drafts').iterdir())
@@ -903,11 +903,11 @@ def test_an_aborted_collect_does_not_age_drafts(tmp_path):
     source = tmp_path / 'ws'
     (source / 'plan').mkdir(parents=True)
     (source / 'plan' / 'n').write_text('1')
-    drafts.collect(source, 's0', {})
+    drafts.collect(source, 's0', {}, trace_sessions=('trace-0',))
     before = drafts.checkout(tmp_path / 'ws2')
-    assert drafts.collect(tmp_path / 'ws2', 's1', before, age=False)['aged'] == []
+    assert drafts.collect(tmp_path / 'ws2', 's1', before, age=False, trace_sessions=('trace-1',))['aged'] == []
     assert drafts.list()[0]['lifecycle']['untouched_sessions'] == 0
-    assert drafts.collect(tmp_path / 'ws2', 's2', before)['aged'] == ['plan']
+    assert drafts.collect(tmp_path / 'ws2', 's2', before, trace_sessions=('trace-2',))['aged'] == ['plan']
 
 
 def test_the_brief_escapes_names_the_curator_chose(tmp_path):
@@ -1030,7 +1030,7 @@ def test_an_unreadable_file_refuses_only_its_draft(tmp_path):
     (source / 'open').mkdir()
     (source / 'open' / 'f').write_text('y')
     try:
-        report = drafts.collect(source, 'sess', {})
+        report = drafts.collect(source, 'sess', {}, trace_sessions=('trace-1',))
     finally:
         os.chmod(source / 'locked' / 'f', 0o600)
     assert report['created'] == ['open'] and [r['id'] for r in report['refused']] == ['locked']
@@ -2393,7 +2393,7 @@ def test_draft_manifest_reservation_is_ascii_case_insensitive(tmp_path, name):
     submitted = tmp_path/'submitted'/'draft'
     submitted.mkdir(parents=True)
     (submitted / name).write_text('reserved')
-    report = drafts.collect(submitted.parent, 'curator', {})
+    report = drafts.collect(submitted.parent, 'curator', {}, trace_sessions=('trace-1',))
     assert report['created'] == [] and report['refused'][0]['id'] == 'draft'
     assert not (drafts.root / 'draft').exists()
     assert containers.digest({name: b'reserved'}) == containers.digest({})
@@ -2401,7 +2401,7 @@ def test_draft_manifest_reservation_is_ascii_case_insensitive(tmp_path, name):
     (submitted / name).unlink()
     (submitted / 'trace').mkdir()
     (submitted / 'trace' / name).write_text('nested')
-    assert drafts.collect(submitted.parent, 'curator', {})['created'] == ['draft']
+    assert drafts.collect(submitted.parent, 'curator', {}, trace_sessions=('trace-1',))['created'] == ['draft']
     checkout = tmp_path/'checkout'
     drafts.checkout(checkout)
     assert not (checkout / 'draft' / name).exists()

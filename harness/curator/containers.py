@@ -230,6 +230,28 @@ class Drafts:
             os.replace(staged, target / 'manifest.json')
             sync_directory(target)
 
+    def _retire_active_dir(self, draft_id: str) -> None:
+        source = self.root / draft_id
+        retired_parent = Path(mkdtemp(dir=self.staging, prefix='tmp-'))
+        retired = retired_parent / draft_id
+        source.rename(retired)
+        sync_directory(self.root)
+        sync_directory(retired_parent)
+        sync_directory(self.staging)
+        shutil.rmtree(retired_parent)
+        sync_directory(self.staging)
+
+    def reconcile_archived(self) -> list[str]:
+        """Finish retiring any active copy whose durable archived copy already exists."""
+        retired: list[str] = []
+        for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
+            draft_id = directory.name
+            if not (self.archive / draft_id / 'manifest.json').is_file():
+                continue
+            self._retire_active_dir(draft_id)
+            retired.append(draft_id)
+        return retired
+
     def _archive_with_manifest(self, draft_id: str, manifest: dict) -> None:
         """Atomically publish the terminal archived draft before removing the active directory.
 
@@ -255,14 +277,7 @@ class Drafts:
             sync_directory(self.archive)
         # Move the active directory out of `drafts/` into staging atomically before recursive
         # deletion so a mid-delete crash can never leave a half-deleted active draft in `drafts/`.
-        retired_parent = Path(mkdtemp(dir=self.staging, prefix='tmp-'))
-        retired = retired_parent / draft_id
-        source.rename(retired)
-        sync_directory(self.root)
-        sync_directory(retired_parent)
-        sync_directory(self.staging)
-        shutil.rmtree(retired_parent)
-        sync_directory(self.staging)
+        self._retire_active_dir(draft_id)
 
     @staticmethod
     def _touches_excluded(manifest: dict, excluded: set[str]) -> bool:
@@ -277,6 +292,8 @@ class Drafts:
         excluded = set(excluded_sessions)
         out = []
         for directory in sorted(p for p in self.root.iterdir() if p.is_dir()):
+            if (self.archive / directory.name / 'manifest.json').is_file():
+                continue
             manifest = self._manifest(directory.name)
             if manifest['lifecycle']['state'] not in states:
                 continue
@@ -291,6 +308,7 @@ class Drafts:
         """Copy open and stale drafts into a workspace's `drafts/`; returns their digests."""
         from harness.trace.projection import excluded_evidence
 
+        self.reconcile_archived()
         before = {}
         for manifest in self.list(excluded_sessions=excluded_sessions,
                                   require_trace_sessions=require_trace_sessions):
@@ -305,6 +323,7 @@ class Drafts:
 
     def invalidate_sessions(self, excluded_sessions) -> list[str]:
         """Persistently archive active drafts touching recovered sessions as abandoned."""
+        self.reconcile_archived()
         excluded = set(excluded_sessions)
         if not excluded:
             return []
@@ -330,6 +349,8 @@ class Drafts:
         not a plain directory.
         """
         from harness.trace.projection import excluded_evidence
+
+        self.reconcile_archived()
 
         excluded = set(excluded_sessions)
         report = dict(created=[], renewed=[], aged=[], stale=[], abandoned=[], refused=[])
@@ -407,6 +428,7 @@ class Drafts:
                 self._write(draft_id, manifest)
 
     def promote(self, draft_ids, session_id: str, *, excluded_sessions=()) -> list[str]:
+        self.reconcile_archived()
         excluded = set(excluded_sessions)
         promoted = []
         for draft_id in draft_ids:

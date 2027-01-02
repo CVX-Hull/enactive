@@ -723,16 +723,39 @@ class Repository:
                         _validate_trace_attribution(version, messages[version], tree_by_version)
         return verified, messages
 
-    def reconcile(self) -> None:
-        """Discard unpublished work and return the writer to the highest tag."""
-        _reject_nested_git(self.path)
-        _reject_staged_nonregular(self.path)
-        index_lock = self.path / '.git' / 'index.lock'
+    def _check_stale_git_locks(self, tag: str | None = None) -> None:
+        git_dir = self.path / '.git'
+        index_lock = git_dir / 'index.lock'
         if index_lock.exists() or index_lock.is_symlink():
             raise KnowledgeError(
                 f'Curator repository has a stale Git index lock at {index_lock} from an interrupted Git process; '
                 'confirm no Git process is running, remove the stale lock file, and rerun recovery with the same package and reason'
             )
+        ref_locks: list[Path] = []
+        for candidate in (git_dir / 'HEAD.lock', git_dir / 'packed-refs.lock'):
+            if candidate.exists() or candidate.is_symlink():
+                ref_locks.append(candidate)
+        if tag is not None:
+            tag_lock = git_dir / 'refs' / 'tags' / f'{tag}.lock'
+            if tag_lock.exists() or tag_lock.is_symlink():
+                ref_locks.append(tag_lock)
+        refs_dir = git_dir / 'refs'
+        if refs_dir.is_dir() and not refs_dir.is_symlink():
+            for lock_path in sorted(refs_dir.rglob('*.lock')):
+                if lock_path not in ref_locks:
+                    ref_locks.append(lock_path)
+        if ref_locks:
+            first_lock = ref_locks[0]
+            raise KnowledgeError(
+                f'Curator repository has a stale Git ref lock at {first_lock} from an interrupted Git process; '
+                'confirm no Git process is running, remove the stale lock file, and rerun recovery with the same package and reason'
+            )
+
+    def reconcile(self) -> None:
+        """Discard unpublished work and return the writer to the highest tag."""
+        _reject_nested_git(self.path)
+        _reject_staged_nonregular(self.path)
+        self._check_stale_git_locks()
         version = self.published()
         _git(self.path, 'reset', '-q', '--hard', version)
         _git(self.path, 'clean', '-fdxq')
@@ -751,6 +774,7 @@ class Repository:
     def _publish(self, files: dict[str, bytes], message: str, tag: str, *, delete: set[str] = frozenset()) -> None:
         _reject_nested_git(self.path)
         _reject_staged_nonregular(self.path)
+        self._check_stale_git_locks(tag)
         targets = {_safe(name): data for name, data in files.items()}
         try:
             head = _git(self.path, 'rev-parse', '--verify', '-q', 'HEAD').decode().strip()

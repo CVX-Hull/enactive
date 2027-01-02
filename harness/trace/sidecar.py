@@ -56,9 +56,9 @@ def validate(manifest: dict) -> dict:
             raise ManifestError(f'{name} must be an object')
     if manifest['kind'] == 'draft':
         trace_sessions = manifest['provenance'].get('trace_sessions')
-        if (not isinstance(trace_sessions, list)
+        if (not isinstance(trace_sessions, list) or not trace_sessions
                 or any(not isinstance(sid, str) or not sid for sid in trace_sessions)):
-            raise ManifestError('draft manifest requires validated provenance.trace_sessions')
+            raise ManifestError('draft manifest requires non-empty provenance.trace_sessions')
     return manifest
 
 
