@@ -79,15 +79,19 @@ separate. The host's flat estimate can understate a long request.
 
 At freeze, compare every eligible variant, tier, token limit and fee against
 the [Terra endpoint listing](https://openrouter.ai/api/v1/models/openai/gpt-6.1-terra/endpoints)
-or, for the `mistralai/mistral-5-flash` challenger route, the
-[Mistral 5 Flash endpoint listing](https://openrouter.ai/api/v1/models/mistralai/mistral-5-flash/endpoints)
-and the exact source. Supervised `mistralai/mistral-5-flash` player requests pin `only`/`order: ["mistral/zdr"]`,
-`allow_fallbacks: false`, `require_parameters: true`, explicit `service_tier: "default"`,
-`maxTokensField: "max_tokens"` (rejecting `max_completion_tokens`), and `endpoint_costs: null`
-against frozen regular rates (`$0.21 / $0.60 / r:$0.025 / w:$0.21`, excluding promotional discounts),
-holding **1,048,576 prompt tokens** plus requested output (at most `262,144`; `$0.23003136` at `16,384`)
-and injecting `"plugins":[{"id":"web","enabled":false}]`. Check
-[routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+or the matching challenger endpoint listing (`mistralai/mistral-5-flash`, `anthropic/claude-haiku-5.5`,
+`google/gemini-helium`, `google/gemini-4-hydrogen`, or `moonshotai/kimi-k3.2-flash`)
+and the exact source. All five pinned OpenRouter challenger routes enforce `allow_fallbacks: false`,
+`require_parameters: true`, explicit `service_tier: "default"`, `maxTokensField: "max_tokens"` (rejecting
+`max_completion_tokens`), `endpoint_costs: null`, caller-plugin rejection, and broker-injected
+`"plugins":[{"id":"web","enabled":false}]`, holding their full context window plus requested output:
+
+- `mistralai/mistral-5-flash` ([endpoints](https://openrouter.ai/api/v1/models/mistralai/mistral-5-flash/endpoints)): pins `only`/`order: ["mistral/zdr"]`, frozen rates `$0.21 / $0.60 / r:$0.025 / w:$0.21`, bounds `1,048,576` context / `262,144` max output (`$0.23003136` hold at `16,384` output).
+- `anthropic/claude-haiku-5.5` ([endpoints](https://openrouter.ai/api/v1/models/anthropic/claude-haiku-5.5/endpoints)): pins `only`/`order: ["anthropic"]`, frozen base rates `$0.10 / $0.50 / r:$0.01 / w:$0.20` and `>= 100,000`-token long-prompt tier `$0.50 / $2.50 / r:$0.05 / w:$1.00`, bounds `1,000,000` context / `128,000` max output (`$1.04096` hold at `16,384` output, reserving at the long-prompt tier).
+- `google/gemini-helium` ([endpoints](https://openrouter.ai/api/v1/models/google/gemini-helium/endpoints)) and `google/gemini-4-hydrogen` ([endpoints](https://openrouter.ai/api/v1/models/google/gemini-4-hydrogen/endpoints)): pin `only`/`order: ["google-ai-studio"]`, frozen rates `$1.50 / $7.50 / r:$0.075 / w:$1.875`, bounds `1,048,576` context / `65,536` max output (`$2.08896` hold each at `16,384` output).
+- `moonshotai/kimi-k3.2-flash` ([endpoints](https://openrouter.ai/api/v1/models/moonshotai/kimi-k3.2-flash/endpoints)): pins `only`/`order: ["fireworks"]`, frozen rates `$0.30 / $1.20 / r:$0.006 / w:$0.30`, bounds `1,048,576` context / `943,718` max output (`$0.3342336` hold at `16,384` output).
+
+Check [routing](https://openrouter.ai/docs/guides/routing/provider-selection)
 and [tier selection](https://openrouter.ai/docs/guides/features/service-tiers).
 For each credential in use, establish the following at freeze and on Resume.
 

@@ -20,6 +20,11 @@ counts, are interpretive like every value these tools report, and give no verdic
 | `host-summary` | `host-analysis/1` | Coverage, timing, usage and [prompt composition](#host-summary-host-analysis1) of `host.jsonl` traces. |
 | `control-summary` | `control-analysis/1` | Per `computer-session/3` database: original native dispositions and the timing distributions between intent, send and receipt. |
 | `python -m tools.memory_screen_checks` | text, or `--json`; `schedule` writes `curator-coverage-schedule/2` (`/1` for a sealed historical run) | Four [subcommands](#memory-screen-checks) for the [coverage-gated cut](player-host.md#coverage-gated-context-cut): `store`, `replay`, `cut` and `schedule`. |
+| `python -m tools.offline_replay` | `offline-replay-manifest/2` input; per-run JSON/Markdown outputs | [Offline replay](#offline-replay-offline-replay-manifest2) of sealed gameplay moments against pinned provider routes under a spend-broker ceiling. |
+
+### Offline replay (`offline-replay-manifest/2`)
+
+`python -m tools.offline_replay` replays frozen gameplay moments from sealed runs against pinned provider routes through `tools/spend_broker.py` (with zero live game process or custody). It accepts only `offline-replay-manifest/2` and refuses `offline-replay-manifest/1` before any request. In `image-cap` mode, the manifest requires an explicit boolean `shared_session`: when `true`, standalone `cold` requests share one session-affinity token per `max_context_images` cap across moments so sequential prefix continuations can hit warm provider caches, while `warm` primer/continuation pairs keep isolated per-moment, per-cap affinity tokens under both `cap_major` and `balanced` schedules; when `false`, every cold request receives a distinct affinity token.
 
 ### Endurance evaluation (`endurance-eval/5`)
 

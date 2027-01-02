@@ -59,9 +59,14 @@ TERRA = 'openai/gpt-6.1-terra'
 # Public endpoint context, including headroom above the advertised prompt maximum.
 # Recheck alongside the shared table and eligible tags at freeze (see player-host operations).
 TERRA_CONTEXT = 1_050_000
-MISTRAL_FLASH = 'mistralai/mistral-5-flash'
-MISTRAL_FLASH_CONTEXT = 1_048_576
-MISTRAL_FLASH_MAX_OUTPUT = 262_144
+# Endpoint tag, full billed prompt bound, output limit, and whether pricing is tiered.
+PINNED_MAX_TOKENS_ROUTES = {
+    'mistralai/mistral-5-flash': ('mistral/zdr', 1_048_576, 262_144, False),
+    'anthropic/claude-haiku-5.5': ('anthropic', 1_000_000, 128_000, True),
+    'google/gemini-helium': ('google-ai-studio', 1_048_576, 65_536, False),
+    'google/gemini-4-hydrogen': ('google-ai-studio', 1_048_576, 65_536, False),
+    'moonshotai/kimi-k3.2-flash': ('fireworks', 1_048_576, 943_718, False),
+}
 
 
 def _openrouter_tool(tool: dict) -> str | None:
@@ -182,36 +187,43 @@ def _base_price(cost: dict) -> Price:
     return Price(*(Decimal(str(cost[key])) for key in ('input', 'output', 'cacheWrite', 'cacheRead')))
 
 
+def _pinned_max_tokens_route(model: dict, tier: str, curator_price: Price | None,
+                             endpoint_costs: dict | None) -> tuple[Provider, Price]:
+    from tools.curator_host.runtime import DEFAULT_PRICES, load_prices
+
+    tag, context_limit, max_output, tiered = PINNED_MAX_TOKENS_ROUTES[model['id']]
+    routing = model['compat'].get('openRouterRouting') or {}
+    if (tier != 'default' or routing.get('only') != [tag] or routing.get('order') != [tag]
+            or routing.get('allow_fallbacks') is not False or routing.get('require_parameters') is not True
+            or model['compat'].get('maxTokensField') != 'max_tokens' or endpoint_costs is not None
+            or model['maxTokens'] > max_output or model['contextWindow'] > context_limit):
+        raise ValueError('Unsupported campaign endpoint, service tier or token limit')
+
+    price = load_prices(DEFAULT_PRICES)[model['id']]
+    if ((price.long_prompt is not None) != tiered or _base_price(model['cost']) != replace(price, long_prompt=None)
+            or (curator_price is not None and curator_price != price)):
+        raise ValueError('Campaign rates differ from the frozen price')
+
+    def pinned_request(request: dict) -> str | None:
+        if request.get('service_tier') != tier:
+            return 'service tier must match the frozen route'
+        if 'max_completion_tokens' in request:
+            return 'max_completion_tokens is not allowed on a max_tokens route'
+        return _openrouter_request(request)
+
+    return replace(OPENROUTER, output_field='max_tokens',
+                   fields=(OPENROUTER.fields - {'max_completion_tokens'}) | {'max_tokens'},
+                   request_refusal=pinned_request,
+                   fixed_fields={'plugins': [{'id': 'web', 'enabled': False}]},
+                   prompt_bound=lambda *_: context_limit,
+                   prompt_bound_tokens=context_limit), price
+
+
 def campaign_openrouter(model: dict, tier: str, *, curator_price: Price | None = None,
                         endpoint_costs: dict | None = None) -> tuple[Provider, Price]:
     """Bind the supervised route to the tiers that its frozen prices cover."""
-    if model['id'] == MISTRAL_FLASH:
-        from tools.curator_host.runtime import DEFAULT_PRICES, load_prices
-
-        price = load_prices(DEFAULT_PRICES)[MISTRAL_FLASH]
-        routing = model['compat']['openRouterRouting']
-        if (tier != 'default' or routing.get('only') != ['mistral/zdr'] or routing.get('order') != ['mistral/zdr']
-                or routing.get('allow_fallbacks') is not False or routing.get('require_parameters') is not True
-                or model['compat'].get('maxTokensField') != 'max_tokens'
-                or endpoint_costs is not None
-                or model['maxTokens'] > MISTRAL_FLASH_MAX_OUTPUT or model['contextWindow'] > MISTRAL_FLASH_CONTEXT):
-            raise ValueError('Unsupported campaign endpoint, service tier or token limit')
-        if _base_price(model['cost']) != price or (curator_price is not None and curator_price != price):
-            raise ValueError('Campaign rates differ from the frozen regular price')
-
-        def pinned_mistral_request(request: dict) -> str | None:
-            if request.get('service_tier') != tier:
-                return 'service tier must match the frozen route'
-            if 'max_completion_tokens' in request:
-                return 'max_completion_tokens is not allowed on a max_tokens route'
-            return _openrouter_request(request)
-
-        return replace(OPENROUTER, output_field='max_tokens',
-                       fields=(OPENROUTER.fields - {'max_completion_tokens'}) | {'max_tokens'},
-                       request_refusal=pinned_mistral_request,
-                       fixed_fields={'plugins': [{'id': 'web', 'enabled': False}]},
-                       prompt_bound=lambda *_: MISTRAL_FLASH_CONTEXT,
-                       prompt_bound_tokens=MISTRAL_FLASH_CONTEXT), price
+    if model['id'] in PINNED_MAX_TOKENS_ROUTES:
+        return _pinned_max_tokens_route(model, tier, curator_price, endpoint_costs)
 
     if model['id'] != TERRA:
         return OPENROUTER, curator_price or _base_price(model['cost'])

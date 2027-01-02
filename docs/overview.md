@@ -112,7 +112,9 @@ Successful serving does not qualify useful cadence, and the player stays
 self-sufficient: the lead gives no gameplay hints.
 
 The [architecture](architecture.md) explains ownership, the
-[player guide](player-guide.md) supplies compact working context, and the
+[player guide](player-guide.md) supplies compact working context, the
+[measurement tools contract](contracts/measurement-tools.md) owns offline diagnostics and
+`offline-replay-manifest/2` replays, and the
 [computer-control contract](contracts/computer-control.md) owns exact interfaces.
 
 ## What works and what the evidence means
