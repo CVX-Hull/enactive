@@ -581,16 +581,75 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
         request(number + 1, number + 1, 'v1' if number == 1 else 'v2', operation)
         if number == 1:
             request(3, 2)
-    rows.append(event('settled', spent_usd='0.00007'))
+    settlement = dict(type='settled', ok=True, reason='external_stop_complete',
+                      requests=3, player_requests=3, spent_usd='0.00007')
+    rows.append(settlement)
     host_path = directory / 'host.jsonl'
     host_path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     (session_dir / 'route.json').write_text(json.dumps(route))
+    import hashlib
     from harness.computer.store import SessionStore
     from harness.contracts import CAMPAIGN_RUN
-    (session_dir / 'manifest.json').write_text(json.dumps(dict(schema=CAMPAIGN_RUN, session=session)))
+    from tools.knowledge_export import empty as empty_knowledge
+
+    def _sha(p) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    claim_id = 'e' * 32
+    (session_dir / 'manifest.json').write_text(json.dumps(dict(
+        schema=CAMPAIGN_RUN, session=session, lineage=dict(claim_id=claim_id),
+    )))
     store = SessionStore(session_dir, session)
     store.add_actor(actor_id, '0' * 64)
-    store.seal_and_close()
+    store_seal = store.seal_and_close()
+    actor_inputs = {
+        'actor.json': json.dumps(dict(schema='player-adapter/2', session=session, actor_id=actor_id)),
+        'route.json': json.dumps(route),
+        'mcp.json': json.dumps(dict(mcpServers={})),
+        'context.txt': 'Guide.', 'prompt.txt': 'Play.', 'opening.txt': 'Begin.',
+        'delivered-knowledge.json': json.dumps(empty_knowledge()),
+        'working-state.json': json.dumps(dict(
+            schema='player-working-state/5', revision=0, cut_count=0, active_unchanged_cuts=0,
+            aim=None, situation='', items=[], recent_closed=[],
+        )),
+        'source-availability.json': json.dumps(dict(
+            schema='player-source-availability/1', session=session, indexed=[], available=[],
+        )),
+    }
+    for fname, ftext in actor_inputs.items():
+        (directory / fname).write_text(ftext)
+    (directory / 'frozen.json').write_text(json.dumps(dict(
+        schema='player-host-inputs/10', session=session, actor_id=actor_id,
+        knowledge_updates=None, files={n: _sha(directory / n) for n in actor_inputs},
+    )))
+    (directory / 'player-final.txt').write_text('')
+    (directory / 'driver-receipt.json').write_text(json.dumps(dict(
+        index=1, actor_id=actor_id, settled=settlement, handoff=None, player_finish=None,
+        cleanup=dict(process_absent=True, group_absent=True, signals=[]),
+        observed_attempts=3, unreported_attempts=0, spend_complete=True, reported_usd='0.00007',
+    )))
+    actor_row = dict(actor_id=actor_id, ref=f'actors/{actor_id}/driver-receipt.json',
+                     sha256=_sha(directory / 'driver-receipt.json'))
+    (session_dir / 'actors.jsonl').write_text(json.dumps(actor_row) + '\n')
+    (session_dir / 'driver.json').write_text(json.dumps(dict(
+        schema='player-driver/12', session=session, outcome='orderly_stop', finish_up=None, actor_count=1,
+        last_actor=actor_row, actor_index_sha256=_sha(session_dir / 'actors.jsonl'), board_tip=None,
+        operation_tail=None, settled_through=store_seal['settled_through'], terminal_unacknowledged_input=None,
+    )))
+    (session_dir / 'receipt.json').write_text(json.dumps(dict(
+        schema='campaign-receipt/11', session=session, manifest_sha256=_sha(session_dir / 'manifest.json'),
+        started_at=1.0, ended_at=2.0, outcome='orderly_stop', pause=False, spend=None, save_evidence_ref=None,
+        custody=dict(native_absence_verified=True, normal_native_exit_zero=True,
+                     deciding_hosts_quiescent=True, input_authority_revoked=True),
+        driver_ref=dict(ref='driver.json', sha256=_sha(session_dir / 'driver.json'), actor_count=1),
+        store_seal=store_seal,
+    )))
+    (session_dir / 'watch-terminal.json').write_text(json.dumps(dict(
+        schema='campaign-watch-terminal/5', session=session, claim_id=claim_id,
+        manifest_sha256=_sha(session_dir / 'manifest.json'), outcome='orderly_stop', ended_at=2.0,
+        receipt_sha256=_sha(session_dir / 'receipt.json'), receipt_ref='receipt.json',
+        pause_requested=False, reason=None,
+    )))
     trace, _ = reconstruct(read_actor(host_path, route, None))
     assert [row.coverage for row in trace.boundaries] == [(-1, None), (1, operation_id(1)), (2, operation_id(3))]
     assert [len(row.attempts) for row in trace.boundaries] == [1, 2, 1]
@@ -634,15 +693,17 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
     assert not (session_dir / 'inside-via-actor.json').exists()
     # Sealed bundle roots storing traces under run/actors/ resolve through read_path.
     import shutil
-    from harness.trace.snapshot import STORE as STORE_FILE
     from tools.cut_churn_sim import read_path
     nested_bundle = tmp_path / 'sealed-bundle'
-    (nested_bundle / 'run').mkdir(parents=True)
-    for name in ('route.json', 'manifest.json', STORE_FILE):
-        shutil.copy2(session_dir / name, nested_bundle / 'run' / name)
-    shutil.copytree(session_dir / 'actors', nested_bundle / 'run' / 'actors')
+    shutil.copytree(session_dir, nested_bundle / 'run')
     found_nested = list(read_path(nested_bundle))
     assert len(found_nested) == 1 and found_nested[0][0] == nested_bundle / 'run' / 'actors' / 'actor-1'
+    # Tampering with a frozen input (route.json) fails complete_session binding verification.
+    tampered = tmp_path / 'tampered-run'
+    shutil.copytree(session_dir, tampered)
+    (tampered / 'actors' / 'actor-1' / 'route.json').write_text(json.dumps(dict(route, max_context_images=30)))
+    with pytest.raises(ValueError):
+        list(read_path(tampered))
     # Unsealed runs (missing manifest or unsealed store) and wrong campaign schemas are rejected by CLI contract.
     unsealed = tmp_path / 'unsealed'
     (unsealed / 'actors').mkdir(parents=True)
@@ -664,16 +725,9 @@ def test_reconstruct_and_cli_use_placement_and_coverage_at_each_logical_boundary
         unsealed_store.close()
     # Whole-session read_path refuses a sealed store whose actor roster has a missing actor trace.
     missing_actor_run = tmp_path / 'missing-actor-run'
-    (missing_actor_run / 'actors').mkdir(parents=True)
-    shutil.copy2(session_dir / 'route.json', missing_actor_run / 'route.json')
-    shutil.copy2(session_dir / 'manifest.json', missing_actor_run / 'manifest.json')
-    shutil.copytree(session_dir / 'actors' / 'actor-1', missing_actor_run / 'actors' / 'actor-1')
-    two_actor_store = SessionStore(missing_actor_run, session)
-    two_actor_store.add_actor('actor-1', '0' * 64)
-    two_actor_store.set_actor_stage('actor-1', 'quiescent')
-    two_actor_store.add_actor('actor-2', '1' * 64)
-    two_actor_store.seal_and_close()
-    with pytest.raises(ValueError, match='sealed store actors'):
+    shutil.copytree(session_dir, missing_actor_run)
+    (missing_actor_run / 'actors' / 'actor-1' / 'host.jsonl').unlink()
+    with pytest.raises((OSError, ValueError)):
         list(read_path(missing_actor_run))
 
 
@@ -2535,8 +2589,13 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
                  result=dict(content=[dict(type='text', text=json.dumps(dict(
                      hits=[dict(id='hit-a'), dict(id='hit-b'), dict(id='hit-c'), dict(id='hit-d')],
                  )))])),
+            dict(type='tool-start', request_id='request-1', tool_call_id='call-err',
+                 tool='computer_input', arguments=dict(intent='failed call intent')),
+            dict(type='tool-result', request_id='request-1', tool_call_id='call-err',
+                 tool='computer_input',
+                 result=dict(isError=True, content=[dict(type='text', text='bad input')])),
             dict(type='tool-start', request_id='request-1', tool_call_id='call-o1',
-                 tool='computer_observe', arguments={}),
+                 tool='computer_observe', arguments=dict(intent='observe door')),
             dict(type='tool-result', request_id='request-1', tool_call_id='call-o1',
                  tool='computer_observe',
                  result=dict(content=[dict(type='text', text='ok')],
@@ -2549,12 +2608,14 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             dict(type='request-start', request_id='request-2', logical_request_id='request-2',
                  purpose='player', payload_bytes=200),
             dict(type='context-manifest', request_id='request-2', base_request_id=None, reused_prefix_parts=0,
-                 part_count=len(pre_parts) + 4, parts=[
+                 part_count=len(pre_parts) + 6, parts=[
                      *[dict(p, index=i) for i, p in enumerate(pre_parts)],
                      dict(text_part('assistant', 'tool_call', '{}'), tool_call_id='call-q1', tool='player_knowledge_query', index=2),
-                     dict(text_part('assistant', 'tool_call', '{}'), tool_call_id='call-o1', tool='computer_observe', index=3),
-                     dict(text_part('tool', 'tool_result_text', 'q'), tool_call_id='call-q1', tool='player_knowledge_query', index=4),
-                     dict(text_part('tool', 'tool_result_text', 'ok'), tool_call_id='call-o1', tool='computer_observe', index=5),
+                     dict(text_part('assistant', 'tool_call', '{}'), tool_call_id='call-err', tool='computer_input', index=3),
+                     dict(text_part('assistant', 'tool_call', '{}'), tool_call_id='call-o1', tool='computer_observe', index=4),
+                     dict(text_part('tool', 'tool_result_text', 'q'), tool_call_id='call-q1', tool='player_knowledge_query', index=5),
+                     dict(text_part('tool', 'tool_result_text', 'bad input'), tool_call_id='call-err', tool='computer_input', index=6),
+                     dict(text_part('tool', 'tool_result_text', 'ok'), tool_call_id='call-o1', tool='computer_observe', index=7),
                  ]),
             dict(type='response-complete', request_id='request-2', purpose='player',
                  usage_available=True, reported_cost_usd='0.0000175',
@@ -2566,6 +2627,7 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         body_host.write_text(''.join(json.dumps(r) + '\n' for r in body_rows), encoding='utf-8')
         body_hist, body_enc = reconstruct(read_actor(body_host, pre_route, None))
         assert body_hist.boundaries[1].recent_read_ids == ('hit-c', 'hit-b', 'hit-a')
+        assert body_hist.boundaries[1].recent_intents == ('observe door',)
         assert body_hist.boundaries[1].issued_sources == (src_id,)
         assert body_hist.unmatched_pre_dispatch_stop is not None
         assert body_hist.unmatched_pre_dispatch_stop['stop_reason'] == 'body-size'
@@ -2602,5 +2664,16 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert b_stale is not None and b_ok is not None
             assert b_stale['working_state']['items'][0]['refs'][0]['premise'] == 'stale'
             assert b_ok['working_state']['items'][0]['refs'][0]['premise'] == 'ok'
+            # Opening briefing also passes frozen source availability so ok pins produce fewer tokens than stale pins.
+            open_stale = pin_resolver.opening_briefing_tokens(1, 1)
+            pin_ok_resolver = SnapshotUpdateResolver(
+                {1: k_path}, {1: ws_path}, session=sess_b,
+                indexed_sources=(src_id,), available_sources=(src_id,),
+            )
+            try:
+                open_ok = pin_ok_resolver.opening_briefing_tokens(1, 1)
+                assert open_stale is not None and open_ok is not None and open_ok <= open_stale
+            finally:
+                pin_ok_resolver.close()
         finally:
             pin_resolver.close()

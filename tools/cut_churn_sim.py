@@ -25,7 +25,7 @@ if __package__ in (None, ''):
 
 from tools.curator_host.runtime import DEFAULT_PRICES
 from tools.campaign_evidence import (
-    closed_campaign, sealed_actor_traces, sealed_store_pages, write_offline_report,
+    complete_session, sealed_actor_traces, write_offline_report,
 )
 from tools.eviction_prefix_replay import (  # noqa: E402
     Batch, DEFAULT_PAYLOAD_LIMIT, EvaluationError, HOST_CHARS_PER_TOKEN, IMAGE_CHARS, WIRE_BYTES_CUT_WATERMARK,
@@ -312,6 +312,7 @@ for await (const line of rl) {
     const k = load(req.nextPath);
     const b = openingBriefing(k, {
       workingState: ws && Array.isArray(ws.items) ? ws : emptyWorkingState(),
+      evidence: makeEvidence(k, req),
     });
     process.stdout.write(JSON.stringify({ tokens: Math.ceil(b.text.length / 3.5) }) + '\\n');
   } else if (req.kind === 'changes_since') {
@@ -679,6 +680,10 @@ class SnapshotUpdateResolver:
             kind='opening_briefing',
             nextPath=str(next_path),
             wsPath=str(ws_path) if ws_path is not None else None,
+            session=self.session,
+            indexedSources=list(self.indexed_sources),
+            availableSources=list(self.available_sources),
+            issuedSources=[],
         )) + '\n')
         proc.stdin.flush()
         raw = proc.stdout.readline()
@@ -1170,14 +1175,6 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
         kind = event.type
         if kind == 'tool-start':
             tool_starts[request_id][row['tool_call_id']].append(row)
-            s_args = row.get('arguments') if isinstance(row.get('arguments'), dict) else None
-            intent_val = s_args.get('intent') if s_args is not None else None
-            if isinstance(intent_val, str) and intent_val.strip() and len(intent_val) <= 240:
-                if intent_val in recent_calls:
-                    recent_calls.remove(intent_val)
-                recent_calls.append(intent_val)
-                if len(recent_calls) > 5:
-                    recent_calls.pop(0)
         elif kind == 'tool-result':
             cid = row['tool_call_id']
             tool_results[request_id][cid].append(row)
@@ -1214,10 +1211,28 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     pass
             is_err = result_obj.get('isError') is True
             tname = row.get('tool')
-            if not is_err and tname in ('player_knowledge_read', 'player_knowledge_query'):
-                src_obj = rec_obj if isinstance(rec_obj, dict) else parsed_text
-                if isinstance(src_obj, dict):
-                    read_rows = src_obj.get('records') if tname == 'player_knowledge_read' else src_obj.get('hits')
+            history_replaced = isinstance(result_obj.get('history'), dict)
+            res_origin = rec_obj if isinstance(rec_obj, dict) else parsed_text
+            res_status = res_origin.get('status') if isinstance(res_origin, dict) else None
+            if (not history_replaced and tname != 'player_handoff' and not is_err
+                    and res_status not in ('refused', 'rejected')):
+                occ_idx = len(tool_results[request_id][cid]) - 1
+                starts_for_cid = tool_starts[request_id][cid]
+                matched_start = starts_for_cid[occ_idx] if 0 <= occ_idx < len(starts_for_cid) else None
+                m_args = (
+                    matched_start.get('arguments')
+                    if isinstance(matched_start, dict) and isinstance(matched_start.get('arguments'), dict)
+                    else None
+                )
+                intent_val = m_args.get('intent') if m_args is not None else None
+                if isinstance(intent_val, str) and intent_val.strip() and len(intent_val) <= 240:
+                    if intent_val in recent_calls:
+                        recent_calls.remove(intent_val)
+                    recent_calls.append(intent_val)
+                    if len(recent_calls) > 5:
+                        recent_calls.pop(0)
+                if tname in ('player_knowledge_read', 'player_knowledge_query') and isinstance(res_origin, dict):
+                    read_rows = res_origin.get('records') if tname == 'player_knowledge_read' else res_origin.get('hits')
                     if isinstance(read_rows, list):
                         limit_n = 8 if tname == 'player_knowledge_read' else 3
                         for item_row in reversed(read_rows[:limit_n]):
@@ -2939,22 +2954,16 @@ def read_path(path):
         run_input = path.parent.parent
     else:
         run_input = path
-    run, manifest = closed_campaign(run_input)
+    run, manifest = complete_session(run_input)
     session = manifest['session']
-    first_page = next(sealed_store_pages(run, session))
-    stored_actors = [actor['id'] for actor in first_page['actors']]
     traces = sealed_actor_traces(run, session)
     if not traces:
         raise ValueError(f'{run}: sealed campaign-run/20 session contains no actor traces')
     if selected_actor is not None:
-        if selected_actor not in stored_actors or selected_actor not in traces:
-            raise ValueError(f'{path}: actor {selected_actor!r} is not in sealed actors {stored_actors} of {run}')
+        if selected_actor not in traces:
+            raise ValueError(f'{path}: actor {selected_actor!r} is not in sealed actors {list(traces)} of {run}')
         directories = [traces[selected_actor].parent]
     else:
-        if stored_actors != list(traces):
-            raise ValueError(
-                f'{run}: sealed store actors {stored_actors} differ from actor traces {list(traces)}'
-            )
         directories = [trace_path.parent for trace_path in traces.values()]
     for directory in directories:
         route_path = directory / 'route.json'
