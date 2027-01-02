@@ -67,6 +67,11 @@ def image_key(part):
     return part.get('tool_call_id'), part.get('image_index'), source_digest(part), part.get('source_id')
 
 
+def image_slot_key(part, occurrence=0):
+    key = image_key(part)
+    return (occurrence, key) if occurrence else key
+
+
 def image_ref(part):
     return part['image_index'], source_digest(part), source_bytes(part)
 
@@ -126,8 +131,7 @@ class Result:
                 texts.append(item['text'])
             elif item['type'] == 'image_reference':
                 image = by_index[item['image_index']]
-                key = image_key(image)
-                slot = (self.occurrence, key) if self.occurrence else key
+                slot = image_slot_key(image, self.occurrence)
                 if slot in omitted:
                     hidden.append(dict(canonical_image(image), role='tool', state='omitted'))
                     texts.append(marker(image))
@@ -207,7 +211,7 @@ def decode_projection(parts, result_content):
                 content = result_content[(result.part['tool_call_id'], tuple(map(image_ref, result.images)))]
                 # A reused call ID can name different results, even for the same frame.
                 observed = result.part
-                observed_omitted = {image_key(p) for p in result.images if p['state'] == 'omitted'}
+                observed_omitted = {image_slot_key(p, result.occurrence) for p in result.images if p['state'] == 'omitted'}
                 for candidate in reversed(content):
                     result.content = candidate
                     if result.render(observed_omitted)[0][0] == observed:
@@ -293,11 +297,12 @@ def base64_size(size):
     return 4 * ((size + 2) // 3)
 
 
-def payload_upper_estimate(payload_bytes, images, omitted, encodings=None):
+def payload_upper_estimate(payload_bytes, images, omitted, encodings=None, *, image_keys=None):
     """Estimate changed request size from the logged JSON body, padding changed envelopes."""
-    for image in images:
+    keys = image_keys if image_keys is not None else [image_key(image) for image in images]
+    for image, slot_key in zip(images, keys):
         was_sent = image['state'] == 'sent'
-        now_sent = image_key(image) not in omitted
+        now_sent = slot_key not in omitted
         if was_sent == now_sent and (not now_sent or encodings is None):
             continue
         if was_sent:
@@ -369,7 +374,7 @@ class Projection:
         uncovered_turns = cut.get('uncovered_turns') if cut_applied else 0
         covered_cut = cut_applied and uncovered_turns == 0
         image_keys = [
-            (r.occurrence, image_key(p)) if r.occurrence else image_key(p)
+            image_slot_key(p, r.occurrence)
             for b in blocks if isinstance(b, Batch) for r in b.results for p in r.images
         ]
         if self.name == 'baseline':
@@ -426,7 +431,8 @@ class Projection:
         totals['hard_limit_failures'] += estimate >= input_limit
         totals['max_estimated_input_tokens'] = max(totals['max_estimated_input_tokens'], estimate)
         if payload_bytes is not None:
-            body_estimate = payload_upper_estimate(payload_bytes, images, omitted, self.encodings)
+            body_estimate = payload_upper_estimate(payload_bytes, images, omitted, self.encodings,
+                                                   image_keys=image_keys)
             totals['payload_limit_failures'] += body_estimate > DEFAULT_PAYLOAD_LIMIT
             totals['projection_limit_failures'] += body_estimate > PROJECTION_PAYLOAD_LIMIT
             totals['above_wire_bytes_watermark'] += body_estimate >= WIRE_BYTES_CUT_WATERMARK
@@ -713,8 +719,12 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         if cut_applied:
             briefing_tokens = cut['briefing_tokens']
         blocks, images = decode_projection(observed, content)
-        omitted = {image_key(p) for p in images if p['state'] == 'omitted'}
-        sent = {image_key(p) for p in images if p['state'] == 'sent'}
+        slot_images = [
+            (image_slot_key(p, r.occurrence), p)
+            for b in blocks if isinstance(b, Batch) for r in b.results for p in r.images
+        ]
+        omitted = {slot for slot, p in slot_images if p['state'] == 'omitted'}
+        sent = {slot for slot, p in slot_images if p['state'] == 'sent'}
         if (projection['input_images'], projection['retained_images'], projection['omitted_images']) != (
                 len(images), len(sent), len(omitted)):
             raise ValueError(f'{request_id}: manifest and projection image counts differ')
@@ -791,7 +801,7 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
                       previous_part_count=len(previous), part_count=len(observed), reused_prefix_parts=reuse,
                       first_change=first_change(previous, observed), evicted_images=len(evicted),
                       newly_omitted_images=len(introduced_omissions),
-                      evicted_image_bytes=sum(source_bytes(p) for p in images if image_key(p) in evicted),
+                      evicted_image_bytes=sum(source_bytes(p) for slot, p in slot_images if slot in evicted),
                       retained_images=len(sent), omitted_images=len(omitted),
                       sent_image_delta=len(sent) - len(previous_sent),
                       plan_updates=plan_updates,

@@ -984,13 +984,15 @@ def simulate(history, encodings, arm, calibration):
             last_delivered_briefing = active_boundary.fresh_briefing
             last_delivered_payload = active_boundary.briefing_payload
         else:
-            if (boundary.recorded_cut.get('outcome') == 'cut'
-                    and candidate_advance
-                    and last_delivered_version is not None
-                    and boundary.version > last_delivered_version
-                    and not boundary.update_parts):
+            skipped_cut_advance = (
+                boundary.recorded_cut.get('outcome') == 'cut'
+                and candidate_advance
+                and (last_delivered_version is None or boundary.version > last_delivered_version)
+                and not boundary.update_parts
+            )
+            if skipped_cut_advance:
                 skipped_cut_version_advances += 1
-            if update_accepted:
+            elif update_accepted:
                 last_delivered_version = max(last_delivered_version or -1, active_boundary.version)
                 last_delivered_coverage = active_boundary.coverage
                 last_delivered_briefing = active_boundary.fresh_briefing

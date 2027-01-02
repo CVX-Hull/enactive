@@ -715,8 +715,53 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert len(slots) == 2
     assert blocks[0].results[0].occurrence == 0
     assert blocks[2].results[0].occurrence == 1
-    from tools.eviction_prefix_replay import image_key, render as replay_render
+    from tools.eviction_prefix_replay import (
+        image_key, image_slot_key, payload_upper_estimate, render as replay_render,
+    )
     rendered = replay_render(blocks, {image_key(sent_img)})
     sent_after = [p for p in rendered if p.get('state') == 'sent']
     omitted_after = [p for p in rendered if p.get('state') == 'omitted']
     assert len(omitted_after) == 1 and len(sent_after) == 1
+
+    # 4. Repeated tool_call_id with an already-omitted second occurrence decodes cleanly, and
+    # payload_upper_estimate distinguishes first vs second occurrence slot keys.
+    omitted_rendered = replay_render(blocks, {image_slot_key(sent_img, 1)})
+    blocks2, slots2 = decode_projection(omitted_rendered, content)
+    assert len(slots2) == 2
+    assert blocks2[0].results[0].images[0]['state'] == 'sent'
+    assert blocks2[2].results[0].images[0]['state'] == 'omitted'
+    slot_keys = [image_slot_key(sent_img, 0), image_slot_key(sent_img, 1)]
+    est_unchanged = payload_upper_estimate(1000, slots2, {slot_keys[1]}, image_keys=slot_keys)
+    est_restore_second = payload_upper_estimate(1000, slots2, set(), image_keys=slot_keys)
+    assert est_unchanged == 1000
+    assert est_restore_second > est_unchanged
+
+    # 5. A skipped cut with no incremental update_parts must NOT advance last_delivered_version/coverage.
+    skipped_trace = history(hard_limit=200_000)
+    v1_turns = [
+        replace(boundary(operation_id(1)), request_id=f'request-{i}', version=1,
+                turn=Turn([{'kind': 'tool_call'}], (operation_id(i),), 18_000, []),
+                staged_coverage={1: operation_id(1)}, version_arrived=False)
+        for i in range(1, 11)
+    ]
+    # Request 11: recorded trace applied a cut at v2 (so update_parts is empty), covering up to op 10.
+    # Growth is ~56.6k tokens (< 60k high mark), so the simulated arm skips the cut.
+    v2_skipped = replace(
+        boundary(operation_id(10)), request_id='request-11', version=2,
+        turn=Turn([{'kind': 'tool_call'}], (operation_id(11),), 18_000, []),
+        recorded_cut={'outcome': 'cut', 'cut_result': 'complete', 'triggers': ['high_mark']},
+        update_parts=[], staged_coverage={1: operation_id(1), 2: operation_id(10)}, version_arrived=True,
+    )
+    # Request 12: pushes growth over 60k high mark (~66.6k tokens). Because v2 was skipped (never delivered),
+    # simulated coverage must remain at v1 (op 1), so this request must be held-back rather than cutting 10 turns.
+    v2_next = replace(
+        boundary(operation_id(10)), request_id='request-12', version=2,
+        turn=Turn([{'kind': 'tool_call'}], (operation_id(12),), 35_000, []),
+        recorded_cut={},
+        update_parts=[], staged_coverage={1: operation_id(1), 2: operation_id(10)}, version_arrived=False,
+    )
+    skipped_trace.boundaries = [*v1_turns, v2_skipped, v2_next]
+    skipped_res = simulate(skipped_trace, {}, (59, 10), None)
+    assert skipped_res['skipped_cut_version_advances'] == 1
+    assert skipped_res['cuts'] == {}
+    assert skipped_res['held_back'] == {'below-min-free': 1}
