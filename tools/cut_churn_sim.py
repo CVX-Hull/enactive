@@ -764,9 +764,18 @@ def parse_envelope_json(text):
 
 
 def clip_text(text, limit):
-    if not isinstance(text, str) or len(text) <= limit:
+    """Mirror knowledge.mjs clipText: clip in UTF-16 code units without splitting a surrogate pair."""
+    if not isinstance(text, str):
         return text
-    return text[:limit - 1] + '…'
+    raw = text.encode('utf-16-le')
+    if len(raw) // 2 <= limit:
+        return text
+    end_units = max(0, limit - 1)
+    if end_units > 0:
+        last_unit = int.from_bytes(raw[(end_units - 1) * 2:end_units * 2], 'little')
+        if 0xD800 <= last_unit <= 0xDBFF:
+            end_units -= 1
+    return raw[:end_units * 2].decode('utf-16-le') + '…'
 
 
 def represents_update(delta, changes_since, briefing_payload):
@@ -2895,40 +2904,58 @@ def simulate(history, encodings, arm, calibration):
                     return _active_review_due()
                 return sim_cuts_count >= ACTIVE_UNCHANGED_REVIEW_CUTS or not ws_diverged
 
-            eligible_advisories = [
-                (kind, text) for kind, text in advisory_events
-                if (kind != 'pre-cut-watermark' or watermark_eligible)
-                and (not applied or kind != 'recurrence-cue')
-                and (not history.has_detector_trace or kind != 'recurrence-cue')
-                and (kind != 'strategic-review' or _strategic_eligible(text))
-            ]
-            if watermark_eligible and not has_recorded_watermark:
-                eligible_advisories.insert(0, ('pre-cut-watermark', pre_cut_watermark_text(ws_state, accrued_active_decisions)))
-            has_recorded_strategic = any(kind == 'strategic-review' for kind, _ in eligible_advisories)
-            if not has_recorded_strategic:
-                if applied and not has_active and not reviewed_without_active:
+            eligible_advisories = []
+            if watermark_eligible:
+                if isinstance(ws_state, dict):
                     eligible_advisories.append((
-                        'strategic-review',
-                        'There is no active item. Consider whether to set an active item or continue gathering evidence.',
+                        'pre-cut-watermark',
+                        pre_cut_watermark_text(ws_state, accrued_active_decisions),
                     ))
-                elif _active_review_due():
+                else:
+                    rec_wm = next((text for kind, text in advisory_events if kind == 'pre-cut-watermark'), None)
+                    eligible_advisories.append((
+                        'pre-cut-watermark',
+                        rec_wm if rec_wm is not None else pre_cut_watermark_text(ws_state, accrued_active_decisions),
+                    ))
+            recorded_no_active = next(
+                (text for kind, text in advisory_events
+                 if kind == 'strategic-review' and is_no_active_review(text)),
+                None,
+            )
+            if not has_active and not reviewed_without_active and (recorded_no_active is not None or applied):
+                eligible_advisories.append((
+                    'strategic-review',
+                    recorded_no_active if recorded_no_active is not None
+                    else 'There is no active item. Consider whether to set an active item or continue gathering evidence.',
+                ))
+            if isinstance(ws_state, dict):
+                if _active_review_due():
                     cond = ('none set' if active_ws_item.get('abandon_when') is None
                             else json.dumps(active_ws_item['abandon_when']))
-                    unchanged = ws_state.get('active_unchanged_cuts', 0) if isinstance(ws_state, dict) else 0
+                    unchanged = ws_state.get('active_unchanged_cuts', 0)
                     eligible_advisories.append((
                         'strategic-review',
                         f'{live_progress_text(ws_state, accrued_active_decisions)} active_unchanged_cuts: {unchanged}. '
                         f'abandon_when: {cond}. Reassess observed capability gains, obstacles, alternatives, and '
                         'whether this item and its abandon_when still serve the aim.',
                     ))
-            if history.has_detector_trace and pending_recurrence is not None:
-                eligible_advisories.append((
-                    'recurrence-cue',
-                    f'Recent input shapes repeated: '
-                    f'{json.dumps(pending_recurrence, ensure_ascii=False, separators=(",", ":"))}. '
-                    f'{live_progress_text(ws_state, accrued_active_decisions)} '
-                    'This pattern alone cannot establish a stall. Check observed progress and decide whether to change course.',
-                ))
+            else:
+                for kind, text in advisory_events:
+                    if kind == 'strategic-review' and not is_no_active_review(text) and _strategic_eligible(text):
+                        eligible_advisories.append((kind, text))
+            if history.has_detector_trace:
+                if pending_recurrence is not None:
+                    eligible_advisories.append((
+                        'recurrence-cue',
+                        f'Recent input shapes repeated: '
+                        f'{json.dumps(pending_recurrence, ensure_ascii=False, separators=(",", ":"))}. '
+                        f'{live_progress_text(ws_state, accrued_active_decisions)} '
+                        'This pattern alone cannot establish a stall. Check observed progress and decide whether to change course.',
+                    ))
+            elif not applied:
+                for kind, text in advisory_events:
+                    if kind == 'recurrence-cue':
+                        eligible_advisories.append((kind, text))
             if eligible_advisories:
                 existing_tail = (notices[-1] if notices and notices[-1].at == len(turns) and notices[-1].kind == 'tail'
                                  else None)

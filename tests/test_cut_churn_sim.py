@@ -2945,3 +2945,85 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
         assert h413_res['comparison_status'] == 'complete'
         assert h413_res['pre_dispatch_stop'] is None
         assert h413_res['calibration']['complete'] is True
+
+        # 69. clip_text clips in UTF-16 code units without splitting surrogate pairs (matching knowledge.mjs:560).
+        from tools.cut_churn_sim import clip_text
+        uni_lead = 'a' * 238 + '🧭b'
+        clipped = clip_text(uni_lead, 240)
+        assert clipped == 'a' * 238 + '…'
+        uni_delta = dict(
+            overflow=False,
+            article_changes=[dict(id='art-u', title='Nav', lead=uni_lead, change='updated')],
+        )
+        uni_brief = dict(leads=[dict(id='art-u', title='Nav', lead=clipped)], world_situation=dict(rows=[]))
+        assert represents_update(uni_delta, None, uni_brief) is True
+
+        # 70. Counterfactual arms regenerate pre-cut-watermark text from their own working state rather than
+        # replaying stale recorded decision/cut counts.
+        from tools.cut_churn_sim import pre_cut_watermark_text
+        ws0 = dict(
+            schema='player-working-state/5', revision=0, cut_count=0, active_unchanged_cuts=0,
+            situation='Start.', recent_closed=[],
+            items=[dict(
+                id='p1', title='Survive', status='active', next_action='Move',
+                done_when='Safe', ready_when=None, abandon_when=None, parked_at_cut=None,
+                progress=dict(decisions=0, rewrites=0, cuts=0), refs=[],
+            )],
+        )
+        ws1 = dict(
+            ws0, revision=1, cut_count=1, active_unchanged_cuts=1,
+            items=[dict(ws0['items'][0], progress=dict(decisions=1, rewrites=0, cuts=1))],
+        )
+
+        class _WmStateResolver:
+            def working_state(self, rev):
+                return ws0 if rev == 0 else ws1
+
+            def commit_cause(self, rev):
+                return 'cut' if rev == 1 else None
+
+            def advance_working_state_cut(self, rev, accrued=0, *, state=None):
+                return True, ws1
+
+        stale_wm = pre_cut_watermark_text(ws1, 1)  # "1 decisions, 0 rewrites, 1 cuts."
+        assert '2 decisions, 0 rewrites, 1 cuts.' in stale_wm
+        fresh_wm = pre_cut_watermark_text(ws0, 2)  # "2 decisions, 0 rewrites, 0 cuts."
+        assert '2 decisions, 0 rewrites, 0 cuts.' in fresh_wm
+        assert len(fresh_wm.encode('utf-8')) == len(stale_wm.encode('utf-8'))
+        # Make the stale recorded watermark carry a much longer parked condition so byte/token sizing differs visibly.
+        ws_big_stale = dict(ws1, items=[
+            ws1['items'][0],
+            dict(id='p2', title='Parked', status='parked', next_action='Wait',
+                 done_when='Done', ready_when='later', abandon_when='x' * 400, parked_at_cut=1,
+                 progress=dict(decisions=0, rewrites=0, cuts=0), refs=[]),
+        ])
+        long_stale_wm = pre_cut_watermark_text(ws_big_stale, 1)
+        wm_route = {**pre_route, 'context_cut': {'high_mark': 1000, 'low_mark': 200, 'min_free': 10}}
+        wm_turn = Turn([text_part('assistant', 'text', 't' * 1400)], (operation_id(50),), 1400, [(0, [])])
+        wm_turn2 = Turn([text_part('assistant', 'text', 'u' * 1750)], (operation_id(51),), 1750, [(0, [])])
+        wm_b0 = replace(pre_hist.boundaries[0], request_id='req-1', commit_ordinal=0, attempts=[])
+        wm_b1 = replace(wm_b0, request_id='req-2', turn=wm_turn, commit_ordinal=0,
+                        recorded_cut=dict(outcome='cut', cut_result='target', removed_turns=1, uncovered_turns=0))
+        wm_b2 = replace(wm_b0, request_id='req-3', turn=wm_turn2, commit_ordinal=1,
+                        recorded_cut={}, tail_lines=(('pre-cut-watermark', long_stale_wm),))
+        wm_h = replace(
+            pre_hist, route=wm_route, unmatched_pre_dispatch_stop=None,
+            boundaries=[wm_b0, wm_b1, wm_b2], update_resolver=_WmStateResolver(),
+        )
+        # Arm skips the recorded cut at req-2 (min_free=10 > 1 turn), so at req-3 it hits the watermark
+        # with its own carried ws0 (no parked item) rather than replaying long_stale_wm (+400 chars / +115 tok).
+        wm_captured = []
+        orig_wire_parts = __import__('tools.cut_churn_sim', fromlist=['wire_parts']).wire_parts
+
+        def spy_wire_parts(h, turns_arg, plan_arg, enc_arg):
+            wm_captured.append(plan_arg.notices)
+            return orig_wire_parts(h, turns_arg, plan_arg, enc_arg)
+
+        with patch('tools.cut_churn_sim.wire_parts', side_effect=spy_wire_parts):
+            wm_sim_res = simulate(wm_h, pre_enc, (59, 20), wm_cal)
+        assert wm_sim_res['comparison_status'] == 'complete'
+        req3_tails = [n for n in wm_captured[-1] if n.kind == 'tail']
+        assert req3_tails and any(
+            k == 'pre-cut-watermark' and '2 decisions, 0 rewrites, 0 cuts.' in t and ('x' * 400) not in t
+            for k, t in req3_tails[-1].lines
+        )
