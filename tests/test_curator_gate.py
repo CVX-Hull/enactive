@@ -3019,11 +3019,12 @@ def test_game_scoped_subject_title_and_world_exit_are_checked_while_ambiguous_ru
 
 
 @pytest.mark.parametrize('existing', [False, True])
-def test_nested_git_metadata_refuses_initialization_or_publication(tmp_path, existing):
+@pytest.mark.parametrize('git_name', ['.git', '.GIT'])
+def test_nested_git_metadata_refuses_initialization_or_publication(tmp_path, existing, git_name):
     repo = Repository(tmp_path / 'knowledge', 'cdda')
     if existing:
         repo.ensure()
-    nested = repo.path / 'nested' / '.git'
+    nested = repo.path / 'nested' / git_name
     nested.mkdir(parents=True)
     with pytest.raises(KnowledgeError, match='gitlink.*160000'):
         repo.ensure()

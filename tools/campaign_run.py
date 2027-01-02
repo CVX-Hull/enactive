@@ -301,7 +301,7 @@ def run_campaign(directory: Path, *, capabilities: dict, fence_token: str, super
                             stage.rename(snap_target)
                     sync_directory(snapshots)
                 except Exception as exc:
-                    custody['save_snapshot_precapture_error'] = type(exc).__name__
+                    diagnostics['save_snapshot_precapture_error'] = type(exc).__name__
                     print(
                         f'campaign_run: save_snapshot_precapture: {type(exc).__name__}: {str(exc)[:500]}',
                         file=sys.stderr,

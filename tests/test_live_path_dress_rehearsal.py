@@ -35,7 +35,6 @@ from tests.fixtures.openrouter_stand_in import (
     recorded_usage,
 )
 from tests.test_campaign_run import SESSION, package
-from tests.test_campaign_player import published
 from tools import campaign_resume, campaign_supervision as guard
 from tools.campaign_package import EXPECTED_SAVE_MANIFEST, freeze_manifest
 from tools.curator_host.providers import OPENROUTER, reported_cost
@@ -548,8 +547,16 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
                                              root=tmp_path, runs=runs_dir, upstream_override=stand_in.origin)
         return assert_closeout(run, profile, terminal, launched), evidence
 
+    from harness.curator import gate as curator_gate
+    from harness.curator.knowledge import Repository
+    from tools import knowledge_export
+
+    rehearsal_repo = Repository(tmp_path / '.runtime/state/knowledge/rehearsal', 'cdda')
+    rehearsal_repo.ensure()
+
     with OpenRouterStandIn(player=player, usage=long_context) as stand_in:
-        run1, profile1 = live_package(tmp_path, realistic=True, knowledge=published(0))
+        v0_knowledge = knowledge_export.published(rehearsal_repo, 'v0', world=WORLD, lineage=LINEAGE)
+        run1, profile1 = live_package(tmp_path, realistic=True, knowledge=v0_knowledge)
         lineage = Lineage(tmp_path / '.runtime', profile1['lineage']['key'])
         driver1, seen1 = supervise(run1, profile1)
         if seen1 is not None:
@@ -575,9 +582,27 @@ def test_live_path_dress_rehearsal_end_to_end(tmp_path, monkeypatch):
         assert '"version":"v0"' in ''.join(map(message_text, requests1[0]['body']['messages']))
 
         resumed = campaign_resume.prepare_resume(run1, root=tmp_path)
-        knowledge = published(1)
-        knowledge['facts'][0].update(text='The fixture window shows a light band.', scope={'game': 'cdda'},
-            citation_source_ids=[first_source(run1)])
+        frame1 = first_source(run1)
+        sub1 = tmp_path / 'rehearsal-sub-v1'
+        sub1.mkdir()
+        (sub1 / 'submission.json').write_text(json.dumps(dict(
+            schema='curator-submission/5', base_version='v0', summary='Record fixture light band',
+            changes=[dict(op='add_fact', fact=dict(
+                schema='curator-fact/8', record='fact', id='fact-1', statement_kind='observation',
+                text='The fixture window shows a light band.', scope={}, tags=[], links=[],
+                citations=[frame1], subject='fixture',
+            ))],
+        )), encoding='utf-8')
+        verdict1 = curator_gate.gate(
+            rehearsal_repo, sub1, session_id='s01',
+            window_frames={frame1: dict(session='s01', actor='actor-1', step=1, order=[1, 1, 1])},
+            coverage=dict(schema='curator-coverage/2', session='s01', actor='actor-1', last_step=1),
+            session_kind='admission',
+            session_labels={SESSION: dict(name='s01', world=WORLD, lineage=LINEAGE, parent=None,
+                                          session_ordinal=1, context={})},
+        )
+        assert verdict1['status'] == 'published' and verdict1['version'] == 'v1', verdict1
+        knowledge = knowledge_export.published(rehearsal_repo, 'v1', world=WORLD, lineage=LINEAGE)
         run2, profile2 = live_package(tmp_path, realistic=True, knowledge=knowledge, predecessor=run1)
         assert all(profile2['lineage'][field] == resumed[field]
                    for field in ('key', 'config_sha256', 'parent_checkpoint_sha256'))

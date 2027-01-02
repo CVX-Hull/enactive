@@ -112,9 +112,8 @@ def _reject_nested_git(path: Path) -> None:
         return
     for directory, children, files in os.walk(path, onerror=fail):
         if Path(directory) == path:
-            if '.git' in children:
-                children.remove('.git')
-        elif '.git' in children or '.git' in files:
+            children[:] = [name for name in children if name.casefold() != '.git']
+        elif any(name.casefold() == '.git' for name in (*children, *files)) or os.path.lexists(Path(directory) / '.git'):
             raise KnowledgeError(f'Nested Git metadata could create a gitlink (mode 160000): {Path(directory) / ".git"}')
 
 
