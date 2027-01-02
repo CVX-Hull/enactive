@@ -239,7 +239,9 @@ Use the [private evidence manifest](../../data/evidence/m20-willowdale-av-review
 and the episode pack linked above. The README identifies each attempt,
 runtime, calibration clip and failure. For a fresh run use the standard’s
 local command with the already installed model and matching projector.
-The retained scripts below only verify evidence.
+Run these from the repository root. Set `PYTHONPATH=.` for the two
+checks that import project code, including when following the sealed
+README. The checks make no model calls.
 
 ```sh
 pack=.runtime/evidence/m20-willowdale-av-review-1749/episode
@@ -247,7 +249,7 @@ pack=.runtime/evidence/m20-willowdale-av-review-1749/episode
 .venv/bin/python -B "$pack/verify.py"
 .venv/bin/python -B "$pack/verify.py" release
 .venv/bin/python -B "$pack/verify.py" q6
-.venv/bin/python -B "$pack/verify-hosted.py"
-.venv/bin/python -B "$pack/check-gaps.py" release | cmp - "$pack/missed.json"
+PYTHONPATH=. .venv/bin/python -B "$pack/verify-hosted.py"
+PYTHONPATH=. .venv/bin/python -B "$pack/check-gaps.py" release | cmp - "$pack/missed.json"
 .venv/bin/python -m tools.evidence verify --full
 ```
