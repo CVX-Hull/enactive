@@ -97,6 +97,8 @@ class Boundary:
     staged_coverage: dict = field(default_factory=dict)
     version_arrived: bool | None = None
     commit_ordinal: int | None = None
+    recorded_cut_preamble: list | None = None
+    recorded_cut_start: int | None = None
 
 
 @dataclass
@@ -663,6 +665,9 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             opening_briefing = fresh_briefing
         version_arrived = bool(update_parts) or (bool(boundaries) and version > prev_recorded_version)
         prev_recorded_version = version
+        non_sys_head = [part for part in head if part.get('role') != 'system']
+        recorded_cut_preamble = non_sys_head[:2] if (cut.get('outcome') == 'cut' and len(non_sys_head) >= 2) else None
+        recorded_cut_start = removed_turns if cut.get('outcome') == 'cut' else None
         boundaries.append(Boundary(
             logical, turn, attempt_rows, tail, update_parts,
             coverage, version, revision, cut_restored or control_active, fresh_briefing, cut,
@@ -672,6 +677,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
             cut_restored=cut_restored, control_active=control_active,
             staged_coverage=dict(staged), version_arrived=version_arrived,
             commit_ordinal=commit_ordinal,
+            recorded_cut_preamble=recorded_cut_preamble, recorded_cut_start=recorded_cut_start,
         ))
         if pending_cut_ordinal is not None:
             commit_ordinal = pending_cut_ordinal
@@ -783,8 +789,13 @@ def cut_limits(turns, start, operation):
 
 
 def cut_preamble(history, boundary, end, uncovered):
-    # A briefing is rendered only once per selected cut. Use the available
-    # briefing size and a bounded estimate for the replacement marker.
+    # Reuse the exact recorded briefing + cut marker when the simulated cut
+    # matches the recorded replacement boundary and uncovered count.
+    if (boundary.recorded_cut_preamble is not None
+            and boundary.recorded_cut_start == end
+            and boundary.recorded_cut.get('uncovered_turns', 0) == uncovered):
+        return boundary.recorded_cut_preamble
+    # Otherwise use the available briefing size and a bounded estimate for the replacement marker.
     prompt_size = history.assignment_chars + ceil(boundary.fresh_briefing * HOST_CHARS_PER_TOKEN) + 32
     marker_size = 385 + min(end, 64) * 14 + min(end, 5) * 80
     if uncovered:

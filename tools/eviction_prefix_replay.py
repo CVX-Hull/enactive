@@ -243,32 +243,32 @@ def _conversation_block_signature(block):
 
 
 def assign_stable_result_ids(blocks, previous_history, next_result_id, *, cut_removed_turns=0):
-    """Assign monotonic cross-request `slot_id`s to Batch results that survive across context cuts."""
+    """Assign monotonic cross-request `slot_id`s to Batch results that survive across context cuts.
+
+    Each entry in `previous_history` is `(sig, slot_ids, turn_id)` where `turn_id` is assigned per
+    logical request append (or inferred from turn starts on an initial multi-turn snapshot), so
+    cutting `cut_removed_turns` logical turns drops exact turn IDs even across narration-only or
+    multi-part assistant turns.
+    """
     current = [
         (_conversation_block_signature(b), b)
         for b in blocks
         if isinstance(b, Batch) or b.get('role') == 'assistant'
     ]
     cur_sigs = [sig for sig, _ in current]
-    prev_sigs = [sig for sig, _ in previous_history]
+    prev_sigs = [entry[0] for entry in previous_history]
     min_drop = 0
-    if cut_removed_turns > 0 and prev_sigs:
-        has_asst = any(sig[0] == 'part' and sig[1] == 'assistant' for sig in prev_sigs)
-        turns_dropped = 0
-        for idx, sig in enumerate(prev_sigs):
-            if has_asst:
-                is_asst = sig[0] == 'part' and sig[1] == 'assistant'
-                prev_is_asst = idx > 0 and prev_sigs[idx - 1][0] == 'part' and prev_sigs[idx - 1][1] == 'assistant'
-                is_turn_start = idx == 0 or (is_asst and not prev_is_asst)
-            else:
-                is_turn_start = sig[0] == 'batch'
-            if is_turn_start:
-                if turns_dropped == cut_removed_turns:
+    if cut_removed_turns > 0 and previous_history:
+        seen_turns: list[int] = []
+        for idx, entry in enumerate(previous_history):
+            turn_id = entry[2]
+            if not seen_turns or seen_turns[-1] != turn_id:
+                if len(seen_turns) == cut_removed_turns:
                     min_drop = idx
                     break
-                turns_dropped += 1
+                seen_turns.append(turn_id)
         else:
-            min_drop = len(prev_sigs)
+            min_drop = len(previous_history)
     matched_k = len(prev_sigs)
     for k in range(min_drop, len(prev_sigs) + 1):
         suffix_len = len(prev_sigs) - k
@@ -276,14 +276,31 @@ def assign_stable_result_ids(blocks, previous_history, next_result_id, *, cut_re
             matched_k = k
             break
     matched_len = len(prev_sigs) - matched_k
+    next_turn_id = max((entry[2] for entry in previous_history), default=-1) + 1
     new_history = []
+    unmatched_has_asst = any(
+        sig[0] == 'part' and sig[1] == 'assistant' for sig, _ in current[matched_len:]
+    )
+    unmatched_turn = next_turn_id
     for idx, (sig, block) in enumerate(current):
         if idx < matched_len:
             slot_ids = previous_history[matched_k + idx][1]
+            turn_id = previous_history[matched_k + idx][2]
             if isinstance(block, Batch):
                 for result, sid in zip(block.results, slot_ids):
                     result.slot_id = sid
         else:
+            if not previous_history and idx > matched_len:
+                # Initial multi-turn snapshot with no prior step-by-step history: split on turn starts.
+                prev_sig = current[idx - 1][0]
+                if unmatched_has_asst:
+                    is_asst = sig[0] == 'part' and sig[1] == 'assistant'
+                    prev_is_asst = prev_sig[0] == 'part' and prev_sig[1] == 'assistant'
+                    if is_asst and not prev_is_asst:
+                        unmatched_turn += 1
+                elif sig[0] == 'batch':
+                    unmatched_turn += 1
+            turn_id = unmatched_turn
             if isinstance(block, Batch):
                 slot_ids = tuple(range(next_result_id, next_result_id + len(block.results)))
                 next_result_id += len(block.results)
@@ -291,7 +308,7 @@ def assign_stable_result_ids(blocks, previous_history, next_result_id, *, cut_re
                     result.slot_id = sid
             else:
                 slot_ids = ()
-        new_history.append((sig, slot_ids))
+        new_history.append((sig, slot_ids, turn_id))
     return new_history, next_result_id
 
 

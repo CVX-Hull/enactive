@@ -808,6 +808,38 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert [b.results[0].slot_id for b in b_two_after if hasattr(b, 'results')] == [2, 3]
     assert next_id_four == 4
 
+    # 6b2. A narration-only assistant turn followed by three tool turns keeps distinct turn IDs across
+    # request appends; cutting only the narration turn (cut_removed_turns=1) preserves slot IDs [0, 1, 2].
+    narration_only = text_part('assistant', 'text', 'narration only')
+    h_seq, nid = [], 0
+    seq_parts = [narration_only]
+    b_seq, _ = decode_projection(seq_parts, content)
+    h_seq, nid = assign_stable_result_ids(b_seq, h_seq, nid, cut_removed_turns=0)
+    for _ in range(3):
+        seq_parts = [*seq_parts, asst_turn, tr, IMAGE_HEADER_PART, sent_img]
+        b_seq, _ = decode_projection(seq_parts, content)
+        h_seq, nid = assign_stable_result_ids(b_seq, h_seq, nid, cut_removed_turns=0)
+    assert [b.results[0].slot_id for b in b_seq if hasattr(b, 'results')] == [0, 1, 2]
+    after_narration_cut, _ = decode_projection([asst_turn, tr, IMAGE_HEADER_PART, sent_img] * 3, content)
+    _, nid_after = assign_stable_result_ids(after_narration_cut, h_seq, nid, cut_removed_turns=1)
+    assert [b.results[0].slot_id for b in after_narration_cut if hasattr(b, 'results')] == [0, 1, 2]
+    assert nid_after == 3
+
+    # 6b3. cut_preamble reuses exact recorded replacement parts when simulated cut matches recorded cut.
+    from tools.cut_churn_sim import cut_preamble
+    rec_preamble = [
+        dict(role='user', kind='text', bytes=12_000, sha256='rec-briefing'),
+        dict(role='user', kind='text', bytes=5_284, sha256='rec-marker'),
+    ]
+    b_rec = replace(
+        boundary(operation_id(10)),
+        recorded_cut={'outcome': 'cut', 'cut_result': 'complete', 'uncovered_turns': 0},
+        recorded_cut_preamble=rec_preamble,
+        recorded_cut_start=5,
+    )
+    assert cut_preamble(history(), b_rec, 5, 0) == rec_preamble
+    assert cut_preamble(history(), b_rec, 6, 0) != rec_preamble
+
     # 6c. When an update_resolver supplies the counterfactual update on a skipped cut, simulation completes
     # and passes boundary.commit_ordinal (distinct from non-cut plan revision) for board lookup.
     resolved_calls = []
