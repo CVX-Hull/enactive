@@ -889,6 +889,18 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
     assert len(real_narration_blocks) == 3
     assert real_narration_blocks[0].bridge is None
     assert real_narration_blocks[1] == BRIDGE_PART
+    # Two reused-ID results sharing identical joined text & image but with the image positioned at
+    # different points in their content list bind each occurrence to its own content via ordered_results.
+    tr_ab = dict(text_part('tool', 'tool_result_text', 'A\nB'), tool_call_id=call_id)
+    items_first = [dict(type='text', text='A'), dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75), dict(type='text', text='B')]
+    items_second = [dict(type='text', text='A'), dict(type='text', text='B'), dict(type='image_reference', image_index=0, sha256='1' * 64, bytes=75)]
+    pos_ordered = {call_id: [(key[1], items_first), (key[1], items_second)]}
+    pos_blocks, _ = decode_projection(
+        [tr_ab, IMAGE_HEADER_PART, sent_img, asst_turn, tr_ab, IMAGE_HEADER_PART, sent_img],
+        {key: [items_first, items_second]}, requires_bridge=False, ordered_results=pos_ordered,
+    )
+    assert pos_blocks[0].results[0].content == items_first
+    assert pos_blocks[2].results[0].content == items_second
     non_bridge_blocks, _ = decode_projection([tr, BRIDGE_PART, user_after], {}, requires_bridge=False)
     assert len(non_bridge_blocks) == 3
     assert non_bridge_blocks[0].bridge is None

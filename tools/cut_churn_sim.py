@@ -632,6 +632,10 @@ def reconstruct(actor, assignment_chars=None, mcp=None):
         blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge,
                                           ordered_results=ordered_results,
                                           real_assistant_after_batches=real_after_batches)
+        if (last_batch_seq_ids is not None and attempt_rows[0].parts
+                and attempt_rows[0].parts[-1].get('role') == 'user'
+                and attempt_rows[0].parts[-1].get('kind') != 'image'):
+            last_batch_seq_ids = None
         head, surviving, tail = split_context(blocks, recorded_assistant_turns[removed_turns:])
         if not surviving:
             # Before the first assistant turn, the opening user message is

@@ -305,16 +305,27 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                     if slot in seen_slots:
                         raise ValueError('duplicate image identity in one request')
                     seen_slots.add(slot)
-                content = result_content[(result.part['tool_call_id'], tuple(map(image_ref, result.images)))]
-                # A reused call ID can name different results, even for the same frame.
                 observed = result.part
                 observed_omitted = {image_slot_key(p, result.occurrence) for p in result.images if p['state'] == 'omitted'}
-                for candidate in reversed(content):
-                    result.content = candidate
-                    if result.render(observed_omitted)[0][0] == observed:
-                        break
-                else:
-                    raise ValueError(f'no matching tool result for {observed["tool_call_id"]}')
+                cid = observed['tool_call_id']
+                seq = (ordered_results or {}).get(cid)
+                total_occ = total_in_manifest[cid]
+                matched_content = False
+                if seq and len(seq) >= total_occ:
+                    exp_refs, exp_items = seq[len(seq) - total_occ + result.occurrence]
+                    if exp_refs == tuple(map(image_ref, result.images)):
+                        result.content = exp_items
+                        if result.render(observed_omitted)[0][0] == observed:
+                            matched_content = True
+                if not matched_content:
+                    content = result_content[(cid, tuple(map(image_ref, result.images)))]
+                    # A reused call ID can name different results, even for the same frame.
+                    for candidate in reversed(content):
+                        result.content = candidate
+                        if result.render(observed_omitted)[0][0] == observed:
+                            break
+                    else:
+                        raise ValueError(f'no matching tool result for {cid}')
                 images.extend(result.images)
         blocks.append(Batch(results, bridge))
     return blocks, images
@@ -937,6 +948,8 @@ def analyze_actor(actor, calibration, *, coordinated=False, wire_encodings=None)
         blocks, images = decode_projection(observed, content, requires_bridge=requires_bridge,
                                            ordered_results=ordered_results,
                                            real_assistant_after_batches=real_after_batches)
+        if last_batch_seq_ids is not None and observed and observed[-1].get('role') == 'user' and observed[-1].get('kind') != 'image':
+            last_batch_seq_ids = None
         cut_removed_turns = (cut.get('removed_turns') or 0) if cut_applied else 0
         previous_block_history, next_result_id = assign_stable_result_ids(
             blocks, previous_block_history, next_result_id, cut_removed_turns=cut_removed_turns)
