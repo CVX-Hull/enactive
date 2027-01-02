@@ -1256,6 +1256,14 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
     cut_count = carried['cut_count']
     carried_by_id = {item['id']: item for item in carried['items'] if isinstance(item, dict) and 'id' in item}
     prev_by_id = {item['id']: item for item in prev_rec['items'] if isinstance(item, dict) and 'id' in item}
+    prev_rec_active = next((it for it in prev_rec['items'] if it.get('status') == 'active'), None)
+    next_rec_active = next((it for it in next_rec['items'] if it.get('status') == 'active'), None)
+    active_proven_not_reaffirmed = (
+        prev_rec_active is not None and next_rec_active is not None
+        and prev_rec_active.get('id') == next_rec_active.get('id')
+        and prev_rec.get('active_unchanged_cuts', 0) > 0
+        and next_rec.get('active_unchanged_cuts', 0) == prev_rec.get('active_unchanged_cuts', 0)
+    )
     items = []
     for item in next_rec['items']:
         iid = item['id']
@@ -1277,7 +1285,49 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
         else:
             parked_at = cut_count if parked else None
             prog = dict(decisions=0, rewrites=0, cuts=0)
-        items.append({**item, 'parked_at_cut': parked_at, 'progress': prog})
+        # Preserve the counterfactual arm's retained reference stamps (working-state.mjs:441).
+        # If the arm's retained stamp differs from the recorded stamp and we cannot prove whether
+        # redacted args.reaffirm_refs asked to re-pin it, fail closed rather than overwriting.
+        item_refs = item.get('refs')
+        if isinstance(item_refs, list) and prior is not None:
+            carried_refs = {
+                (r.get('kind'), r.get('id')): r
+                for r in (prior.get('refs') or ())
+                if isinstance(r, dict)
+            }
+            prev_rec_refs = {
+                (r.get('kind'), r.get('id')): r
+                for r in ((prev_item.get('refs') if isinstance(prev_item, dict) else None) or ())
+                if isinstance(r, dict)
+            }
+            proven_not_reaffirmed = (
+                (reaffirmed_ids is not None and iid not in reaffirmed_ids)
+                or (active_proven_not_reaffirmed and iid == next_rec_active.get('id'))
+            )
+            explicitly_reaffirmed = reaffirmed_ids is not None and iid in reaffirmed_ids
+            reconciled_refs = []
+            for rec_ref in item_refs:
+                if not isinstance(rec_ref, dict):
+                    reconciled_refs.append(rec_ref)
+                    continue
+                rkey = (rec_ref.get('kind'), rec_ref.get('id'))
+                p_carried = carried_refs.get(rkey)
+                p_rec = prev_rec_refs.get(rkey)
+                retained_on_arm = p_carried is not None and p_carried.get('track') == rec_ref.get('track')
+                retained_on_rec = p_rec is not None and p_rec.get('track') == rec_ref.get('track')
+                rec_stamp_unchanged = retained_on_rec and p_rec.get('stamp') == rec_ref.get('stamp')
+                if retained_on_arm and rec_stamp_unchanged and not explicitly_reaffirmed:
+                    if p_carried == rec_ref:
+                        reconciled_refs.append(p_carried)
+                    elif proven_not_reaffirmed:
+                        reconciled_refs.append(p_carried)
+                    else:
+                        return None
+                else:
+                    reconciled_refs.append(rec_ref)
+            items.append({**item, 'parked_at_cut': parked_at, 'progress': prog, 'refs': reconciled_refs})
+        else:
+            items.append({**item, 'parked_at_cut': parked_at, 'progress': prog})
     kept_ids = {item['id'] for item in items}
     next_zero = {row['id']: row for row in next_rec.get('recent_closed', ()) if row.get('cut_age') == 0}
     newly_closed = [
@@ -1289,8 +1339,6 @@ def _reconcile_update_plan_state(carried: dict, prev_rec: dict, next_rec: dict, 
     newly_closed.sort(key=lambda r: int(r['id'][1:]), reverse=True)
     recent_closed = (newly_closed + list(carried.get('recent_closed', ())))[:6]
     next_active = next((it for it in items if it['status'] == 'active'), None)
-    prev_rec_active = next((it for it in prev_rec['items'] if it.get('status') == 'active'), None)
-    next_rec_active = next((it for it in next_rec['items'] if it.get('status') == 'active'), None)
     active_rewrite_delta = (
         (next_rec_active.get('progress') or {}).get('rewrites', 0)
         - (prev_rec_active.get('progress') or {}).get('rewrites', 0)
@@ -1700,6 +1748,7 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
     ordered_results = defaultdict(list)
     ordered_manifest_results = Counter()
     turn_result_counts: list[Counter] = []
+    turn_manifest_results: list[dict[str, list[tuple[tuple, list | None]]]] = []
     last_manifest_batch_by_logical: dict[str, tuple[tuple[str, int], ...]] = {}
     synthetic_bridge_next_by_logical: dict[str, dict | None] = {}
     real_bridge_text_after_manifest_seq: dict[tuple[tuple[str, int], ...], dict | None] = {}
@@ -2017,9 +2066,9 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
             for attempt in attempts
         ]
         requires_bridge = bool(((route.get('model') or {}).get('compat') or {}).get('requiresAssistantAfterToolResult'))
+        total_manifest = Counter(p['tool_call_id'] for p in attempt_rows[0].parts if p['kind'] == 'tool_result_text')
         real_after_batches = None
         if real_bridge_text_after_manifest_seq:
-            total_manifest = Counter(p['tool_call_id'] for p in attempt_rows[0].parts if p['kind'] == 'tool_result_text')
             removed_counts = Counter()
             for tc in turn_result_counts[:removed_turns]:
                 removed_counts.update(tc)
@@ -2035,9 +2084,46 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                     mapped.append((cid, occ))
                 if valid:
                     real_after_batches[tuple(mapped)] = excluded_next
-        blocks, slots = decode_projection(attempt_rows[0].parts, content, requires_bridge=requires_bridge,
-                                          ordered_results=ordered_results,
-                                          real_assistant_after_batches=real_after_batches)
+        # Build surviving per-turn prefix results and new-turn-only content so cut turns can
+        # never mis-bind onto a surviving batch when an SDK-only tool error omits telemetry.
+        prefix_results: dict[str, list[tuple[tuple, list | None]]] = defaultdict(list)
+        surviving_content: dict[tuple, list] = defaultdict(list)
+        for t_map in turn_manifest_results[removed_turns:]:
+            for t_cid, t_entries in t_map.items():
+                for t_refs, t_items in t_entries:
+                    prefix_results[t_cid].append((t_refs, t_items))
+                    if t_refs and t_items is not None:
+                        surviving_content[(t_cid, t_refs)].append(t_items)
+        new_turn_content: dict[tuple, list] = defaultdict(list)
+        surviving_ordered: dict[str, list[tuple[tuple, list | None]]] = {}
+        new_host_by_cid: dict[str, list[tuple[tuple, list | None]]] = defaultdict(list)
+        if last_turn_request is not None:
+            for nt_cid, nt_rows in tool_results[last_turn_request].items():
+                for nt_row in nt_rows:
+                    if isinstance(nt_row, dict):
+                        nt_items = nt_row['result'].get('content') or []
+                        if nt_row['result'].get('isError'):
+                            nt_items = [{'type': 'text', 'text': 'MCP isError: true'}, *nt_items]
+                        nt_refs = tuple(image_ref(p) for p in nt_items if p['type'] == 'image_reference')
+                        new_host_by_cid[nt_cid].append((nt_refs, nt_items))
+                        if nt_refs:
+                            new_turn_content[(nt_cid, nt_refs)].append(nt_items)
+                            surviving_content[(nt_cid, nt_refs)].append(nt_items)
+                    else:
+                        new_host_by_cid[nt_cid].append(((), None))
+        for cid_m, tot_m in total_manifest.items():
+            prev_list = prefix_results.get(cid_m, [])
+            new_list = new_host_by_cid.get(cid_m, [])
+            if len(prev_list) + len(new_list) == tot_m:
+                surviving_ordered[cid_m] = [*prev_list, *new_list]
+        blocks, slots, decode_ambiguous = decode_projection(
+            attempt_rows[0].parts, surviving_content or content, requires_bridge=requires_bridge,
+            ordered_results=surviving_ordered,
+            real_assistant_after_batches=real_after_batches,
+            prefix_results=prefix_results,
+            new_turn_content=new_turn_content,
+            allow_ambiguous=True,
+        )
         head, surviving, tail = split_context(blocks, recorded_assistant_turns[removed_turns:])
         if not surviving:
             # Before the first assistant turn, the opening user message is
@@ -2054,8 +2140,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                              narrations.get(last_turn_request, {}), actor_header, encodings,
                              update_plan_meta=update_plan_meta.get(last_turn_request),
                              update_plan_refusals=update_plan_refusals.get(last_turn_request))
+            if decode_ambiguous:
+                turn.ambiguous_binding = True
             recorded_assistant_turns.append([block for block in surviving[-1] if not isinstance(block, Batch)])
             t_counts = Counter()
+            t_manifest_map: dict[str, list[tuple[tuple, list | None]]] = defaultdict(list)
             last_batch_seq = None
             for blk in surviving[-1]:
                 if isinstance(blk, Batch):
@@ -2065,8 +2154,11 @@ def reconstruct(actor, assignment_chars=None, mcp=None, *, initial_commit_ordina
                         cur_seq.append((res_cid, ordered_manifest_results[res_cid]))
                         ordered_manifest_results[res_cid] += 1
                         t_counts[res_cid] += 1
+                        res_refs = tuple(image_ref(p) for p in res.images)
+                        t_manifest_map[res_cid].append((res_refs, res.content if res.images else None))
                     last_batch_seq = tuple(cur_seq)
             turn_result_counts.append(t_counts)
+            turn_manifest_results.append(t_manifest_map)
             if last_batch_seq is not None and isinstance(surviving[-1][-1], Batch):
                 last_manifest_batch_by_logical[logical] = last_batch_seq
                 synthetic_bridge_next_by_logical[logical] = (

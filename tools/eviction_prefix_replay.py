@@ -173,9 +173,11 @@ class Batch:
 
 
 def decode_projection(parts, result_content, *, requires_bridge=None, ordered_results=None,
-                      real_assistant_after_batches=None):
+                      real_assistant_after_batches=None, prefix_results=None,
+                      new_turn_content=None, allow_ambiguous=False):
     """Rejoin each tool result with its images from the adapter's shared wrapper."""
     blocks, images = [], []
+    ambiguous_decode = False
     total_in_manifest = Counter(p['tool_call_id'] for p in parts if p['kind'] == 'tool_result_text')
     call_occurrence = Counter()
     seen_slots = set()
@@ -260,9 +262,30 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                     return False
 
                 seq = (ordered_results or {}).get(cid)
+                prefix = (prefix_results or {}).get(cid)
                 matched = None
                 total_occ = total_in_manifest[cid]
-                if seq and len(seq) >= total_occ:
+                if prefix is not None and all(res.occurrence < len(prefix) for res in candidates):
+                    window = [prefix[res.occurrence] for res in candidates]
+                    cursor = 0
+                    chosen = []
+                    ok = True
+                    for pos, (res, exp) in enumerate(zip(candidates, window)):
+                        exp_refs, _ = exp
+                        need = len(exp_refs) - len(res.images)
+                        if need < 0 or cursor + need > len(sent_list):
+                            ok = False
+                            break
+                        chunk = sent_list[cursor:cursor + need]
+                        cursor += need
+                        if not _matches(res, chunk, expected=exp):
+                            ok = False
+                            break
+                        if chunk:
+                            chosen.append((pos, chunk))
+                    if ok and cursor == len(sent_list):
+                        matched = chosen
+                elif seq and len(seq) >= total_occ:
                     # The manifest holds the newest `total_occ` surviving occurrences of `cid`;
                     # consume each candidate's exact expected sent count (ordered refs minus omissions).
                     base_off = len(seq) - total_occ
@@ -306,14 +329,22 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                                 _assign_slices(end_idx + 1, c_idx + 1, [*chosen, (c_idx, chunk)])
                     _assign_slices(0, 0, [])
                     if len(solutions) > 1:
-                        raise ValueError(f'ambiguous tool result image assignment for {cid}')
-                    matched = solutions[0] if solutions else None
+                        if allow_ambiguous:
+                            ambiguous_decode = True
+                            matched = solutions[0]
+                        else:
+                            raise ValueError(f'ambiguous tool result image assignment for {cid}')
+                    else:
+                        matched = solutions[0] if solutions else None
                 if matched is None:
                     raise ValueError(f'no matching tool result for {cid}')
                 for pos, run in matched:
                     candidates[pos].images.extend(run)
+        batch_by_cid = defaultdict(list)
         for result in results:
             result.images.sort(key=lambda p: p['image_index'])
+            batch_by_cid[result.part['tool_call_id']].append(result)
+        for result in results:
             if result.images:
                 for p in result.images:
                     slot = (result.occurrence, image_key(p))
@@ -324,16 +355,37 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                 observed_omitted = {image_slot_key(p, result.occurrence) for p in result.images if p['state'] == 'omitted'}
                 cid = observed['tool_call_id']
                 seq = (ordered_results or {}).get(cid)
+                prefix = (prefix_results or {}).get(cid)
                 total_occ = total_in_manifest[cid]
                 matched_content = False
-                if seq and len(seq) >= total_occ:
-                    exp_refs, exp_items = seq[len(seq) - total_occ + result.occurrence]
+                if prefix is not None and result.occurrence < len(prefix):
+                    exp_refs, exp_items = prefix[result.occurrence]
                     if exp_items is not None and exp_refs == tuple(map(image_ref, result.images)):
                         result.content = exp_items
                         if result.render(observed_omitted)[0][0] == observed:
                             matched_content = True
+                elif seq and len(seq) >= total_occ:
+                    base_off = len(seq) - total_occ
+                    # Verify every result for `cid` in this batch aligns with the trailing `seq` window
+                    # before trusting positional indexing (an SDK-only error without telemetry shifts `seq`).
+                    batch_aligned = all(
+                        0 <= base_off + r.occurrence < len(seq)
+                        and seq[base_off + r.occurrence][0] == tuple(map(image_ref, r.images))
+                        for r in batch_by_cid[cid]
+                    )
+                    if batch_aligned:
+                        exp_refs, exp_items = seq[base_off + result.occurrence]
+                        if exp_items is not None and exp_refs == tuple(map(image_ref, result.images)):
+                            result.content = exp_items
+                            if result.render(observed_omitted)[0][0] == observed:
+                                matched_content = True
                 if not matched_content:
-                    content = result_content[(cid, tuple(map(image_ref, result.images)))]
+                    refs_key = (cid, tuple(map(image_ref, result.images)))
+                    if (new_turn_content is not None and prefix is not None
+                            and result.occurrence >= len(prefix) and refs_key in new_turn_content):
+                        content = new_turn_content[refs_key]
+                    else:
+                        content = result_content[refs_key]
                     # A reused call ID can name different results, even for the same frame; reject ambiguous layouts.
                     matches = []
                     for candidate in content:
@@ -343,10 +395,15 @@ def decode_projection(parts, result_content, *, requires_bridge=None, ordered_re
                     if not matches:
                         raise ValueError(f'no matching tool result for {cid}')
                     if len({json.dumps(m, sort_keys=True, separators=(',', ':')) for m in matches}) > 1:
-                        raise ValueError(f'ambiguous tool result binding for {cid}')
+                        if allow_ambiguous:
+                            ambiguous_decode = True
+                        else:
+                            raise ValueError(f'ambiguous tool result binding for {cid}')
                     result.content = matches[-1]
                 images.extend(result.images)
         blocks.append(Batch(results, bridge))
+    if allow_ambiguous:
+        return blocks, images, ambiguous_decode
     return blocks, images
 
 

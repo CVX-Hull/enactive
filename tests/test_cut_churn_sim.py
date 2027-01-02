@@ -3717,3 +3717,103 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert kv_bad._knowledge_path(1) is None
         finally:
             kv_bad.close()
+
+        # 87. Reused call_id across a cut turn and a surviving turn with an SDK-only error (no host
+        # telemetry row) must NOT bind the surviving image result to the older cut result's layout.
+        sdk_img_sha = '7' * 64
+        sdk_img_ref = dict(type='image_reference', image_index=0, sha256=sdk_img_sha, bytes=50)
+        layout_cut = [sdk_img_ref, dict(type='text', text='frame ok')]
+        layout_live = [dict(type='text', text='frame ok'), sdk_img_ref]
+        sent_sdk_img = dict(
+            role='user', kind='image', state='sent', tool_call_id='reuse-sdk', image_index=0,
+            media_type='image/png', sha256=sdk_img_sha, bytes=50,
+            source_sha256=sdk_img_sha, source_bytes=50,
+        )
+        tr_sent_img = dict(text_part('tool', 'tool_result_text', 'frame ok'), tool_call_id='reuse-sdk', tool='computer_observe')
+        tr_sdk_err = dict(text_part('tool', 'tool_result_text', 'Validation failed'), tool_call_id='reuse-sdk', tool='computer_observe')
+        # Standalone decode_projection with misaligned ordered_results (cut + live host rows, live SDK error
+        # shifts occurrence count so len(seq)==total_occ==2) must detect misalignment and raise ambiguity
+        # when both layouts are in result_content rather than silently binding to layout_cut.
+        misaligned_parts = [tr_sent_img, tr_sdk_err, IMAGE_HEADER_PART, sent_sdk_img]
+        misaligned_ordered = {'reuse-sdk': [(((0, sdk_img_sha, 50),), layout_cut), (((0, sdk_img_sha, 50),), layout_live)]}
+        misaligned_content = {('reuse-sdk', ((0, sdk_img_sha, 50),)): [layout_cut, layout_live]}
+        with pytest.raises(ValueError, match='ambiguous tool result binding'):
+            decode_projection(misaligned_parts, misaligned_content, ordered_results=misaligned_ordered)
+        # Full reconstruct() tracks surviving turns separately from cut turns, so Turn 2 binds cleanly
+        # to layout_live (never layout_cut from Turn 1).
+        rs_dir = Path(td) / 'reused-sdk-cut' / 'actors' / 'actor-1'
+        rs_dir.mkdir(parents=True)
+        rs_p1 = [dict(p, index=i) for i, p in enumerate([m_sys, m_open])]
+        rs_p2 = [dict(p, index=i) for i, p in enumerate([
+            m_sys, m_open, m_asst1,
+            dict(text_part('assistant', 'tool_call', '{"id":"reuse-sdk"}'), tool_call_id='reuse-sdk', tool='computer_observe'),
+            tr_sent_img, IMAGE_HEADER_PART, sent_sdk_img,
+        ])]
+        rs_cut_open = text_part('user', 'text', 'cut briefing')
+        rs_p3 = [dict(p, index=i) for i, p in enumerate([
+            m_sys, rs_cut_open, m_asst1,
+            dict(text_part('assistant', 'tool_call', '{"id":"reuse-sdk"}'), tool_call_id='reuse-sdk', tool='computer_observe'),
+            dict(text_part('assistant', 'tool_call', '{"id":"reuse-sdk"}'), tool_call_id='reuse-sdk', tool='computer_observe'),
+            tr_sent_img, tr_sdk_err, IMAGE_HEADER_PART, sent_sdk_img,
+        ])]
+        rs_events = [
+            dict(type='host-start', telemetry_version=HOST_TELEMETRY, actor_id='actor-1', session='8' * 32,
+                 **{k: v for k, v in pre_route.items() if k != 'model'}),
+            dict(type='request-start', purpose='player', request_id='r1', logical_request_id='r1', payload_bytes=400),
+            dict(type='context-estimate', request_id='r1', heuristic_tokens=100, tokens=100),
+            dict(type='context-manifest', request_id='r1', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(rs_p1), parts=rs_p1, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r1', usage_available=False),
+            dict(type='tool-start', request_id='r1', tool_call_id='reuse-sdk', tool='computer_observe', arguments=dict(intent='t1')),
+            dict(type='tool-result', request_id='r1', tool_call_id='reuse-sdk', tool='computer_observe',
+                 result=dict(isError=False, content=layout_cut)),
+            dict(type='request-start', purpose='player', request_id='r2', logical_request_id='r2', payload_bytes=700),
+            dict(type='context-estimate', request_id='r2', heuristic_tokens=150, tokens=150),
+            dict(type='context-manifest', request_id='r2', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(rs_p2), parts=rs_p2, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r2', usage_available=False),
+            dict(type='tool-start', request_id='r2', tool_call_id='reuse-sdk', tool='computer_observe', arguments=dict(intent='t2')),
+            dict(type='tool-result', request_id='r2', tool_call_id='reuse-sdk', tool='computer_observe',
+                 result=dict(isError=False, content=layout_live)),
+            # Second reuse-sdk in r2 is an SDK-only error (no host telemetry).
+            dict(type='context-cut', request_id='r3', outcome='cut', cut_result='target', removed_turns=1, uncovered_turns=0),
+            dict(type='request-start', purpose='player', request_id='r3', logical_request_id='r3', payload_bytes=800),
+            dict(type='context-estimate', request_id='r3', heuristic_tokens=180, tokens=180),
+            dict(type='context-manifest', request_id='r3', base_request_id=None, reused_prefix_parts=0,
+                 part_count=len(rs_p3), parts=rs_p3, omitted_image_indexes=[]),
+            dict(type='request-complete', purpose='player', request_id='r3', usage_available=False),
+            dict(type='settled', spent_usd='0', reason='done'),
+        ]
+        (rs_dir / 'host.jsonl').write_text('\n'.join(json.dumps(e) for e in rs_events) + '\n', encoding='utf-8')
+        rs_hist, _ = reconstruct(read_actor(rs_dir / 'host.jsonl', pre_route, None))
+        rs_batch = [b for b in rs_hist.boundaries[2].turn.blocks if isinstance(b, Batch)][0]
+        assert rs_batch.results[0].content == layout_live
+
+        # 88. _reconcile_update_plan_state carries forward the arm's retained reference stamp on a
+        # proven retain and fails closed (returns None) on an ambiguous reaffirmation.
+        from tools.cut_churn_sim import _reconcile_update_plan_state
+        ref_arm_stamp = dict(kind='fact', id='f1', track='current', stamp=dict(status='current', version='v1', readings=[]))
+        ref_rec_stamp = dict(kind='fact', id='f1', track='current', stamp=dict(status='current', version='v2', readings=[]))
+        base_item = dict(
+            id='p1', text='Explore', status='active', ready_when=None, abandon_when=None,
+            parked_at_cut=None, progress=dict(decisions=1, rewrites=0, cuts=1), refs=[ref_rec_stamp],
+        )
+        carried_st = dict(
+            schema='player-working-state/5', revision=2, cut_count=1, active_unchanged_cuts=1,
+            situation='Arm state.', recent_closed=[],
+            items=[dict(base_item, refs=[ref_arm_stamp])],
+        )
+        prev_rec_st = dict(
+            schema='player-working-state/5', revision=2, cut_count=1, active_unchanged_cuts=1,
+            situation='Rec state.', recent_closed=[],
+            items=[base_item],
+        )
+        next_rec_proven = dict(prev_rec_st, revision=3, situation='Unrelated situation edit.')
+        reconciled_proven = _reconcile_update_plan_state(carried_st, prev_rec_st, next_rec_proven, 1)
+        assert reconciled_proven is not None
+        assert reconciled_proven['items'][0]['refs'] == [ref_arm_stamp]
+        # When active_unchanged_cuts is 0 (cannot prove args.reaffirm_refs didn't reaffirm f1) and
+        # reaffirmed_ids is None, reconciliation fails closed rather than overwriting or guessing.
+        prev_rec_zero = dict(prev_rec_st, active_unchanged_cuts=0)
+        next_rec_zero = dict(prev_rec_zero, revision=3, situation='Edit with ambiguous reaffirm.')
+        assert _reconcile_update_plan_state(carried_st, prev_rec_zero, next_rec_zero, 1) is None
