@@ -8,6 +8,7 @@ estimates from that evidence. No host, game, or provider is started.
 from __future__ import annotations
 
 import argparse
+import atexit
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -16,6 +17,7 @@ from math import ceil
 from pathlib import Path
 import re
 from statistics import mean
+import subprocess
 import sys
 
 if __package__ in (None, ''):
@@ -110,6 +112,149 @@ class History:
     context_reserve_tokens: int = 0
     max_tokens: int = 0
     has_handoff: bool = True
+    update_resolver: object = None
+
+
+_NODE_UPDATE_SCRIPT = """
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+const knowledgePath = process.env.SIM_KNOWLEDGE_MJS;
+const wsPath = process.env.SIM_WS_MJS;
+const { updateDelivery } = await import(pathToFileURL(knowledgePath).href);
+const { boardSeeds } = await import(pathToFileURL(wsPath).href);
+const cache = new Map();
+const load = (p) => {
+  if (!cache.has(p)) cache.set(p, JSON.parse(readFileSync(p, 'utf8')));
+  return cache.get(p);
+};
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const req = JSON.parse(line);
+  const prev = load(req.prevPath);
+  const next = load(req.nextPath);
+  const rawWs = req.wsPath ? load(req.wsPath) : null;
+  const ws = rawWs && rawWs.state ? rawWs.state : rawWs;
+  const boardRefs = ws && Array.isArray(ws.items) ? boardSeeds(ws).ids : new Set();
+  const update = updateDelivery(prev, next, { boardRefs });
+  process.stdout.write(JSON.stringify({ text: update ? update.text : null }) + '\\n');
+}
+"""
+
+
+class SnapshotUpdateResolver:
+    """Reconstruct host.mjs updateDelivery notices from sealed delivered-knowledge/7 snapshots."""
+
+    def __init__(self, knowledge_files: dict[int, Path], working_state_files: dict[int, Path]):
+        self.knowledge_files = dict(knowledge_files)
+        self.working_state_files = dict(working_state_files)
+        self._cache: dict[tuple[int, int, int], tuple[list, tuple] | None] = {}
+        self._proc: subprocess.Popen | None = None
+
+    @classmethod
+    def from_actor_dir(cls, directory: Path) -> SnapshotUpdateResolver:
+        run = directory.parent.parent
+        knowledge_files: dict[int, Path] = {}
+        version_re = re.compile(r'^v(0|[1-9][0-9]*)\.json$')
+        for folder in (run / 'curator-runner' / 'delivered', directory / 'knowledge'):
+            if folder.is_dir():
+                for path in sorted(folder.iterdir()):
+                    match = version_re.match(path.name)
+                    if match and path.is_file():
+                        knowledge_files[int(match.group(1))] = path
+        for candidate in (run / 'delivered-knowledge.json', directory / 'delivered-knowledge.json'):
+            if candidate.is_file():
+                try:
+                    doc = json.loads(candidate.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(doc, dict) and doc.get('schema') == 'delivered-knowledge/7':
+                    knowledge_files.setdefault(version_number(doc.get('version')), candidate)
+        working_state_files: dict[int, Path] = {}
+        commits_dir = run / 'working-state-commits'
+        if commits_dir.is_dir():
+            for path in sorted(commits_dir.iterdir()):
+                match = version_re.match(path.name)
+                if match and path.is_file():
+                    try:
+                        doc = json.loads(path.read_text(encoding='utf-8'))
+                        state = doc.get('state') if isinstance(doc, dict) and isinstance(doc.get('state'), dict) else doc
+                        rev = state.get('revision') if isinstance(state, dict) else None
+                    except (OSError, ValueError):
+                        rev = None
+                    working_state_files[rev if type(rev) is int else int(match.group(1))] = path
+        for candidate in (run / 'working-state.json', directory / 'working-state.json'):
+            if candidate.is_file():
+                try:
+                    doc = json.loads(candidate.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    continue
+                rev = doc.get('revision') if isinstance(doc, dict) else None
+                if type(rev) is int:
+                    working_state_files.setdefault(rev, candidate)
+        return cls(knowledge_files, working_state_files)
+
+    def _ensure_proc(self) -> subprocess.Popen:
+        if self._proc is None or self._proc.poll() is not None:
+            import os
+            host_dir = Path(__file__).resolve().parent / 'player_host'
+            env = {
+                **os.environ,
+                'SIM_KNOWLEDGE_MJS': str(host_dir / 'knowledge.mjs'),
+                'SIM_WS_MJS': str(host_dir / 'working-state.mjs'),
+            }
+            self._proc = subprocess.Popen(
+                ['node', '--input-type=module', '-e', _NODE_UPDATE_SCRIPT],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            atexit.register(self.close)
+        return self._proc
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                proc.kill()
+
+    def _working_state_path(self, revision: int) -> Path | None:
+        if revision in self.working_state_files:
+            return self.working_state_files[revision]
+        earlier = [rev for rev in self.working_state_files if rev <= revision]
+        return self.working_state_files[max(earlier)] if earlier else None
+
+    def __call__(self, prev_version: int | None, target_version: int, revision: int):
+        prev_key = -1 if prev_version is None else prev_version
+        cache_key = (prev_key, target_version, revision)
+        if cache_key in self._cache:
+            return self._cache[cache_key]
+        prev_path = self.knowledge_files.get(prev_key)
+        next_path = self.knowledge_files.get(target_version)
+        if prev_path is None or next_path is None:
+            self._cache[cache_key] = None
+            return None
+        ws_path = self._working_state_path(revision)
+        proc = self._ensure_proc()
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps(dict(
+            prevPath=str(prev_path), nextPath=str(next_path),
+            wsPath=str(ws_path) if ws_path is not None else None,
+        )) + '\n')
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        if not raw:
+            err = proc.stderr.read() if proc.stderr else ''
+            raise EvaluationError(f'counterfactual update reconstruction failed: {err.strip()}')
+        text = json.loads(raw).get('text')
+        result = ([], ()) if text is None else ([text_part('user', 'text', text)], (parse_envelope_json(text),))
+        self._cache[cache_key] = result
+        return result
 
 
 def parse_envelope_json(text):
@@ -844,6 +989,7 @@ def simulate(history, encodings, arm, calibration):
     unmodeled_cost_attempts = 0
     unmodeled_cost_usd = Decimal(0)
     uncertain_carried_updates = 0
+    reconstructed_counterfactual_updates = 0
     skipped_cut_version_advances = 0
     diverged_update_baselines = 0
     indeterminate_from = None
@@ -938,12 +1084,38 @@ def simulate(history, encodings, arm, calibration):
             and last_delivered_version is not None
             and last_delivered_version < prev_recorded_before
         )
+        def fits_update_plan(candidate_plan):
+            context_window = history.hard_limit + history.max_tokens
+            return (
+                not candidate_plan.blocked
+                and candidate_plan.tokens < history.hard_limit
+                and candidate_plan.projected_bytes <= DEFAULT_PAYLOAD_LIMIT
+                and (history.context_reserve_tokens <= 0
+                     or candidate_plan.tokens + history.context_reserve_tokens < context_window)
+            )
+
         if baseline_diverged:
-            diverged_update_baselines += 1
-            indeterminate_from = boundary.request_id
-            indeterminate_reason = 'diverged-update-baseline'
-            break
-        if held_stale:
+            reconstructed = (
+                history.update_resolver(last_delivered_version, boundary.version, boundary.revision)
+                if history.update_resolver is not None else None
+            )
+            if reconstructed is None:
+                diverged_update_baselines += 1
+                indeterminate_from = boundary.request_id
+                indeterminate_reason = 'diverged-update-baseline'
+                break
+            reconstructed_counterfactual_updates += 1
+            rec_parts, rec_deltas = reconstructed
+            active_boundary = replace(boundary, update_parts=rec_parts, update_deltas=rec_deltas)
+            cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                include_updates=bool(rec_parts), cand_boundary=active_boundary)
+            update_accepted = True
+            if not fits_update_plan(cand_plan):
+                active_boundary = held_view()
+                cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                    include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
+                update_accepted = False
+        elif held_stale:
             active_boundary = held_view()
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
                 include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
@@ -953,22 +1125,39 @@ def simulate(history, encodings, arm, calibration):
             cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
                 include_updates=bool(boundary.update_parts), cand_boundary=boundary)
             update_accepted = candidate_advance
-            if update_accepted:
-                context_window = history.hard_limit + history.max_tokens
-                fits_update = (
-                    not cand_plan.blocked
-                    and cand_plan.tokens < history.hard_limit
-                    and cand_plan.projected_bytes <= DEFAULT_PAYLOAD_LIMIT
-                    and (history.context_reserve_tokens <= 0
-                         or cand_plan.tokens + history.context_reserve_tokens < context_window)
+            if update_accepted and not fits_update_plan(cand_plan):
+                # Mirror host.mjs:2411,2572-2599: resolve held version coverage from the current boundary's
+                # staged coverage map and replan without target-version updates or target premise notices.
+                active_boundary = held_view()
+                cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                    include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
+                update_accepted = False
+            if (cand_plan.start == start
+                    and boundary.recorded_cut.get('outcome') == 'cut'
+                    and candidate_advance
+                    and (last_delivered_version is None or boundary.version > last_delivered_version)
+                    and not boundary.update_parts):
+                reconstructed = (
+                    history.update_resolver(last_delivered_version, boundary.version, boundary.revision)
+                    if history.update_resolver is not None else None
                 )
-                if not fits_update:
-                    # Mirror host.mjs:2411,2572-2599: resolve held version coverage from the current boundary's
-                    # staged coverage map and replan without target-version updates or target premise notices.
-                    active_boundary = held_view()
+                if reconstructed is None:
+                    skipped_cut_version_advances += 1
+                    indeterminate_from = boundary.request_id
+                    indeterminate_reason = 'skipped-cut-version-advance'
+                    break
+                reconstructed_counterfactual_updates += 1
+                rec_parts, rec_deltas = reconstructed
+                if rec_parts:
+                    active_boundary = replace(boundary, update_parts=rec_parts, update_deltas=rec_deltas)
                     cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
-                        include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
-                    update_accepted = False
+                        include_updates=True, cand_boundary=active_boundary)
+                    update_accepted = True
+                    if not fits_update_plan(cand_plan):
+                        active_boundary = held_view()
+                        cand_plan, cand_demand, cand_held_search, cand_event = plan_candidate(
+                            include_updates=False, cand_boundary=active_boundary, drop_target_premises=True)
+                        update_accepted = False
         plan, demand, held_search, event = cand_plan, cand_demand, cand_held_search, cand_event
         if event is not None and event[0] == 'held-back':
             edge = (event[1], active_boundary.coverage[1])
@@ -989,17 +1178,6 @@ def simulate(history, encodings, arm, calibration):
             last_delivered_briefing = active_boundary.fresh_briefing
             last_delivered_payload = active_boundary.briefing_payload
         else:
-            skipped_cut_advance = (
-                boundary.recorded_cut.get('outcome') == 'cut'
-                and candidate_advance
-                and (last_delivered_version is None or boundary.version > last_delivered_version)
-                and not boundary.update_parts
-            )
-            if skipped_cut_advance:
-                skipped_cut_version_advances += 1
-                indeterminate_from = boundary.request_id
-                indeterminate_reason = 'skipped-cut-version-advance'
-                break
             if update_accepted:
                 last_delivered_version = max(last_delivered_version or -1, active_boundary.version)
                 last_delivered_coverage = active_boundary.coverage
@@ -1093,6 +1271,7 @@ def simulate(history, encodings, arm, calibration):
         blocked_at=blocked_at, stop_reason=stop_reason, cuts=tally(cut_events, 'cut'),
         held_back=tally(cut_events, 'held-back'), mid_window_eviction_rewrites=rewrites,
         uncertain_carried_updates=uncertain_carried_updates,
+        reconstructed_counterfactual_updates=reconstructed_counterfactual_updates,
         skipped_cut_version_advances=skipped_cut_version_advances,
         diverged_update_baselines=diverged_update_baselines,
         unmodeled_cost_attempts=unmodeled_cost_attempts,
@@ -1236,8 +1415,13 @@ def main(argv=None):
         calibrations = {group: calibrate_billing(traces) for group, traces in by_billing_group.items()}
         for directory, (actor, assignment) in actors.items():
             history, encodings = reconstruct(actor, assignment)
-            res = {f'{peak}/{block}': simulate(history, encodings, (peak, block), calibrations[actor.billing_group])
-                   for peak, block in dict.fromkeys((*args.arms, BASELINE))}
+            resolver = SnapshotUpdateResolver.from_actor_dir(directory)
+            history.update_resolver = resolver
+            try:
+                res = {f'{peak}/{block}': simulate(history, encodings, (peak, block), calibrations[actor.billing_group])
+                       for peak, block in dict.fromkeys((*args.arms, BASELINE))}
+            finally:
+                resolver.close()
             calibration = res['59/20'].pop('calibration')
             report['actors'].append(dict(actor=str(directory), arms={f'{p}/{b}': res[f'{p}/{b}'] for p, b in args.arms},
                                          calibration=calibration))

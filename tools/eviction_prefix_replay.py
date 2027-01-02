@@ -251,7 +251,19 @@ def assign_stable_result_ids(blocks, previous_history, next_result_id, *, cut_re
     ]
     cur_sigs = [sig for sig, _ in current]
     prev_sigs = [sig for sig, _ in previous_history]
-    min_drop = 1 if (cut_removed_turns > 0 and prev_sigs) else 0
+    min_drop = 0
+    if cut_removed_turns > 0 and prev_sigs:
+        has_asst = any(sig[0] == 'part' and sig[1] == 'assistant' for sig in prev_sigs)
+        turns_dropped = 0
+        for idx, sig in enumerate(prev_sigs):
+            is_turn_start = (idx == 0 or (sig[0] == 'part' and sig[1] == 'assistant')) if has_asst else (sig[0] == 'batch')
+            if is_turn_start:
+                if turns_dropped == cut_removed_turns:
+                    min_drop = idx
+                    break
+                turns_dropped += 1
+        else:
+            min_drop = len(prev_sigs)
     matched_k = len(prev_sigs)
     for k in range(min_drop, len(prev_sigs) + 1):
         suffix_len = len(prev_sigs) - k
