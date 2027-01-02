@@ -4133,3 +4133,12 @@ def test_diverged_update_baseline_image_blocked_update_and_reused_call_image():
             assert st_repinned['items'][0]['refs'][0]['stamp']['readings'][0]['id'] == 'reading-c'
         finally:
             st_res.close()
+
+        # 92. CLI main() passes unresolved paths to read_path() so symlinked inputs are rejected.
+        sym_target = Path(td) / 'sym-target-dir'
+        sym_target.mkdir()
+        sym_input = Path(td) / 'sym-input-link'
+        sym_input.symlink_to(sym_target, target_is_directory=True)
+        with pytest.raises(SystemExit) as sym_exit:
+            main([str(sym_input)])
+        assert sym_exit.value.code == 2

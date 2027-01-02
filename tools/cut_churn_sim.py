@@ -4134,17 +4134,19 @@ def read_path(path):
     selected_actor = None
     if path.is_file() and path.name == 'host.jsonl':
         actor_dir = path.parent
-        if actor_dir.is_symlink() or actor_dir.parent.name != 'actors':
+        if actor_dir.is_symlink() or actor_dir.parent.is_symlink() or actor_dir.parent.name != 'actors':
             raise ValueError(f'{path}: expected actors/<actor-id>/host.jsonl inside a sealed campaign-run/20 session')
         selected_actor = actor_dir.name
         run_input = actor_dir.parent.parent
     elif (path / 'host.jsonl').is_file():
-        if path.parent.name != 'actors':
+        if (path / 'host.jsonl').is_symlink() or path.parent.is_symlink() or path.parent.name != 'actors':
             raise ValueError(f'{path}: expected an actors/<actor-id> directory inside a sealed campaign-run/20 session')
         selected_actor = path.name
         run_input = path.parent.parent
     else:
         run_input = path
+    if run_input.is_symlink():
+        raise ValueError(f'{run_input}: input path must not be a symbolic link')
     run, manifest = complete_session(run_input)
     session = manifest['session']
     traces = sealed_actor_traces(run, session)
@@ -4267,7 +4269,7 @@ def main(argv=None):
                   actors=[])
     try:
         actors = {directory: (actor, assignment) for path in args.paths
-                  for directory, actor, assignment in read_path(path.resolve())}
+                  for directory, actor, assignment in read_path(path)}
         by_billing_group = defaultdict(list)
         for actor, _ in actors.values():
             if actor.manifests:
